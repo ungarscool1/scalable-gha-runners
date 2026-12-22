@@ -1,0 +1,85 @@
+# Runners GitHub Actions et Gitea sur Lambda MicroVMs
+
+Un webhook signé `workflow_job` de GitHub ou Gitea déclenche une Lambda Go. La Lambda enregistre la demande dans DynamoDB, puis lance une MicroVM éphémère avec son propre daemon Docker. Le runner quitte après un job et la Lambda demande la suppression de la VM.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Forge["GitHub / Gitea"] -->|webhook| Lambda["Lambda Go"]
+    Lambda <-->|verrou et état du job| DynamoDB
+    Lambda -->|RunMicrovm| VM["MicroVM éphémère"]
+    VM -->|inscription et fin du runner| Lambda
+    Terraform --> CloudFormation
+    CloudFormation --> Image["Image MicroVM"]
+    Image -.->|snapshot de départ| VM
+```
+
+Terraform déploie l’infrastructure et confie la construction des images MicroVM à CloudFormation. **La Lambda Go lance chaque VM** avec `RunMicrovm`, en passant l’ARN et la version de son image. [Configuration Terraform](terraform/microvms.tf) · [Code du lancement](cmd/scaler/launch.go)
+
+DynamoDB déduplique les livraisons par route, dépôt, job et tentative. La Lambda conserve l’identifiant de la VM et réutilise le même jeton d’idempotence lors d’un nouvel appel AWS. Au démarrage, la VM échange un ticket à usage unique contre les données d’inscription du runner. À sa sortie, elle appelle le contrôleur, qui déclenche `TerminateMicrovm`. EventBridge rappelle la même Lambda chaque minute pour reprendre les lancements et les arrêts en attente. La durée maximale AWS permet de récupérer une VM qui ne signale plus sa sortie. [Cycle de vie des MicroVMs](https://docs.aws.amazon.com/lambda/latest/dg/microvms-launching.html)
+
+## Images et outils du runner
+
+| Fichier | Rôle |
+| --- | --- |
+| [`Dockerfile`](Dockerfile) | Image OCI ARM64 de la Lambda qui reçoit les webhooks. Cette image est publiée sur ECR. |
+| [`runners/Dockerfile`](runners/Dockerfile) | Base Ubuntu 24.04 commune avec Git, Node.js, Docker Engine, Compose et Buildx. Les cibles `github` et `gitea` ajoutent le binaire propre à chaque forge. |
+| [`Makefile`](Makefile) | `make runner-bundles` produit deux ZIP ARM64. Chaque ZIP reprend le Dockerfile du runner, sélectionne la cible de la forge et définit le superviseur Go comme point d’entrée. |
+
+Le Dockerfile de ce dépôt est une adaptation du runner Ubuntu d’origine. Il reprend Ubuntu 24.04, Node.js et un `dockerd` dédié par runner. La base fournit les outils communs. Les compilateurs, Go, AWS CLI, Helm, `kubectl` et les serveurs PostgreSQL ou MySQL de l’ancien runner sont à ajouter selon les workflows. Pour personnaliser l’image, ajouter les outils partagés à l’étape `base` ou modifier la cible de la forge concernée, puis régénérer les ZIP.
+
+Terraform téléverse les ZIP sur S3 pour construire les snapshots. Le snapshot contient les outils et le superviseur. Le daemon Docker et l’inscription GitHub ou Gitea démarrent lors du hook `/run`, après la création de la VM. [Construction des images MicroVM](https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html)
+
+## Prérequis
+
+- Une région AWS qui propose Lambda MicroVMs, par exemple l’Irlande `eu-west-1` ou Francfort `eu-central-1`. Utiliser la même région pour la Lambda et son dépôt ECR.
+- Go 1.26+, Terraform 1.6+, Docker avec Buildx, AWS CLI et un dépôt ECR existant pour l’image du contrôleur.
+- Un secret Secrets Manager par route. Terraform reçoit l’ARN du secret. Avec une clé KMS client, ajouter `kms:Decrypt` pour le rôle de la Lambda sur cette clé.
+- Pour une instance Gitea privée, un connecteur de sortie Lambda vers le VPC qui peut la joindre. Configurer son ARN dans le profil via `egress_connector`. La MicroVM doit aussi pouvoir joindre la Lambda de contrôle et ses registres. [Réseau des MicroVMs](https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html)
+
+## Déployer
+
+```sh
+export AWS_REGION=eu-west-1
+export ECR_REGISTRY='<account-id>.dkr.ecr.eu-west-1.amazonaws.com'
+export ECR_REPOSITORY=scalable-actions
+export IMAGE_TAG=v0.1.0
+
+aws ecr get-login-password --region "$AWS_REGION" |
+  docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+docker buildx build --platform linux/arm64 --provenance=false --sbom=false \
+  --push -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" .
+
+aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+  --image-ids "imageTag=$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text
+
+make runner-bundles
+cp terraform/terraform.tfvars.example terraform/terraform.tfvars
+# Renseigner l’URI ECR avec @sha256:…, les routes, les profils et les ARN des secrets.
+terraform -chdir=terraform init
+terraform -chdir=terraform plan -out=scaler.tfplan
+terraform -chdir=terraform apply scaler.tfplan
+terraform -chdir=terraform output -json webhook_urls
+```
+
+Le profil choisit la taille de la MicroVM, le délai d’attente d’un job, la durée maximale et le stockage Docker. Par défaut, la taille est de 2 Gio avec 32 Go de disque et le driver Docker est `vfs`. Le DNS Docker utilise `169.254.169.253` par défaut. Ajuster `docker_dns` pour un réseau qui utilise un autre résolveur. [Tailles des MicroVMs](https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html#microvms-sizing) · [Retour d’expérience Docker et DNS](https://awsteele.com/blog/2026/06/23/some-notes-on-lambda-microvms.html)
+
+## Configurer les forges
+
+- **GitHub.** Configurer une GitHub App avec les permissions de dépôt **Actions: Read** et **Administration: Read and write**. Activer l’événement **Workflow job** et installer l’App sur les dépôts voulus. Le secret JSON contient `webhook_secret`, `app_id` numérique et `private_key_pem`. Renseigner l’ID d’installation et les noms de dépôts en minuscules associés à leurs IDs dans la route. Utiliser l’URL Terraform comme URL du webhook de l’App. Une route couvre plusieurs dépôts d’une même installation. Le workflow sélectionne son profil avec `runs-on: [self-hosted, microvm-docker-github]`. [API GitHub JIT](https://docs.github.com/en/rest/actions/self-hosted-runners#create-configuration-for-a-just-in-time-runner-for-a-repository)
+- **Gitea.** Utiliser une version avec le webhook `workflow_job` et les runners éphémères, par exemple Gitea 1.26. Créer un webhook de dépôt JSON pour **Workflow job**. Le secret JSON contient `webhook_secret` et le `registration_token` du dépôt. Le token réutilisable sert à l’enregistrement puis le daemon démarre en mode éphémère. Le workflow sélectionne son profil avec `runs-on: microvm-docker-gitea`. [Webhooks Gitea](https://docs.gitea.com/1.26/usage/repository/webhooks/) · [Enregistrement éphémère](https://docs.gitea.com/runner/registration/)
+
+La MicroVM n’accepte aucun trafic entrant via son connecteur. Son rôle AWS peut uniquement émettre les logs du runner dans le groupe CloudWatch prévu. Les identifiants de déploiement d’un workflow peuvent être obtenus séparément, par exemple via OIDC.
+
+## Vérifier
+
+```sh
+go test ./...
+make runner-bundles
+terraform -chdir=terraform init -backend=false
+terraform -chdir=terraform validate
+```
+
+Après déploiement, exécuter un workflow par forge qui lance `docker run --rm hello-world`, résout un nom DNS depuis un conteneur et utilise Compose ou Buildx. Redélivrer son webhook et vérifier qu’AWS ne démarre qu’une seule VM pour cette tentative. Contrôler que la VM est terminée après la sortie du runner. En cas d’échec au démarrage, consulter les groupes CloudWatch `/aws/lambda/<name>` et `/aws/lambda/microvms/<name>/jobs`, puis relancer le job.
