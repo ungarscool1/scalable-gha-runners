@@ -61,6 +61,10 @@ export HOME=/home/runner
 export RUNNER_ALLOW_RUNASROOT=1
 cd "$HOME"
 
+# The secrets above are handled under umask 077, but jobs must create ordinary
+# files: containers running as other users read the checkout through bind mounts.
+umask 022
+
 case "${RUNNER_PROVIDER:?}" in
     github)
         jit="$(jq -er '.jit_config' <<< "$config")"
