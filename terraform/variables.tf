@@ -43,7 +43,7 @@ variable "profiles" {
     labels           = optional(set(string), [])
     memory_mib       = optional(number, 2048)
     max_seconds      = optional(number, 21600)
-    idle_seconds     = optional(number, 600)
+    idle_seconds     = optional(number, 120)
     storage_driver   = optional(string, "overlay2")
     docker_dns       = optional(string, "169.254.169.253")
     egress_connector = optional(string)

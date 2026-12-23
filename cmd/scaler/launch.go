@@ -43,8 +43,11 @@ func (a *app) launch(ctx context.Context, j job) error {
 		if err != nil {
 			return err
 		}
-		if status != "queued" && status != "waiting" && status != "pending" {
-			// Cancelled, finished or taken by another runner while it waited.
+		// A runner takes any queued job of its repository, not the one it was
+		// launched for. A job that another runner already started or finished
+		// has therefore used up a VM meant for a different job, and still
+		// needs its own VM. Only a cancelled or deleted job needs none.
+		if status == "cancelled" || status == "gone" {
 			if err := a.jobs.releaseSlot(ctx, j.ID); err != nil {
 				return err
 			}

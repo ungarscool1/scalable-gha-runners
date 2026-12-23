@@ -148,7 +148,8 @@ func (a *app) githubJobStatus(ctx context.Context, r route, j job) (string, erro
 		return "", err
 	}
 	var result struct {
-		Status string `json:"status"`
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
 	}
 	owner, repo, _ := strings.Cut(j.Repository, "/")
 	path := fmt.Sprintf("/repos/%s/%s/actions/jobs/%d", url.PathEscape(owner), url.PathEscape(repo), j.JobID)
@@ -156,6 +157,9 @@ func (a *app) githubJobStatus(ctx context.Context, r route, j job) (string, erro
 	var failure *githubError
 	if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
 		return "gone", nil
+	}
+	if result.Status == "completed" && result.Conclusion == "cancelled" {
+		return "cancelled", err
 	}
 	return result.Status, err
 }

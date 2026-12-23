@@ -179,7 +179,7 @@ func TestLaunchHonorsProfileLimit(t *testing.T) {
 	}
 }
 
-func TestLaunchSkipsJobsGitHubNoLongerQueues(t *testing.T) {
+func TestLaunchSkipsOnlyCancelledJobs(t *testing.T) {
 	j := job{
 		ID:          strings.Repeat("a", 64),
 		Ticket:      strings.Repeat("b", 64),
@@ -193,7 +193,7 @@ func TestLaunchSkipsJobsGitHubNoLongerQueues(t *testing.T) {
 	for _, test := range []struct {
 		status string
 		runs   int
-	}{{"queued", 1}, {"completed", 0}, {"in_progress", 0}, {"gone", 0}} {
+	}{{"queued", 1}, {"in_progress", 1}, {"completed", 1}, {"cancelled", 0}, {"gone", 0}} {
 		store := &lifecycleStore{saved: j}
 		backend := &microvmStub{runs: make([]*lambdamicrovms.RunMicrovmInput, 1)} // skip the simulated failure
 		scaler := &app{
