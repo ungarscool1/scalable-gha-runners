@@ -27,6 +27,7 @@ type job struct {
 	LaunchBy    int64   `dynamodbav:"launch_by"`
 	Expires     int64   `dynamodbav:"expires_at"`
 	Claimed     bool    `dynamodbav:"claimed,omitempty"`
+	JobID       int64   `dynamodbav:"job_id,omitempty"`
 	Slot        string  `dynamodbav:"slot,omitempty"`
 	SlotUntil   int64   `dynamodbav:"slot_until,omitempty"`
 }
@@ -43,6 +44,7 @@ type jobStore interface {
 	acquireSlot(context.Context, job, int64) (bool, error)
 	releaseSlot(context.Context, string) error
 	expiredSlots(context.Context, int64) ([]job, error)
+	claimSweep(context.Context, string, int64, int64) (bool, error)
 }
 
 type dynamoStore struct {
@@ -174,6 +176,23 @@ func (s dynamoStore) claim(ctx context.Context, id, ticket string, now int64) (b
 			":ticket": &types.AttributeValueMemberS{Value: ticket},
 			":now":    number(now),
 			":yes":    &types.AttributeValueMemberBOOL{Value: true},
+		},
+	})
+	return conditional(err)
+}
+
+// claimSweep lets one Lambda invocation per interval run a periodic task. The
+// item has no `pending` attribute, so the retry index never lists it.
+func (s dynamoStore) claimSweep(ctx context.Context, name string, now, every int64) (bool, error) {
+	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                &s.table,
+		Key:                      jobKey("sweep#" + name),
+		ConditionExpression:      aws.String("attribute_not_exists(#next) OR #next <= :now"),
+		UpdateExpression:         aws.String("SET #next = :later"),
+		ExpressionAttributeNames: map[string]string{"#next": "sweep_at"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":now":   number(now),
+			":later": number(now + every),
 		},
 	})
 	return conditional(err)

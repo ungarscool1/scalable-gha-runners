@@ -69,6 +69,10 @@ type app struct {
 	microvms microvmClient
 	secrets  secretReader
 	http     *http.Client
+
+	// jobStatus overrides the GitHub lookup in tests.
+	jobStatus func(context.Context, route, job) (string, error)
+	tokens    tokenCache
 }
 
 type microvmClient interface {

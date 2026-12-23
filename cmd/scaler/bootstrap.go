@@ -91,19 +91,7 @@ func (a *app) bootstrap(ctx context.Context, req events.LambdaFunctionURLRequest
 }
 
 func (a *app) githubJIT(ctx context.Context, r route, secret credentials, j job, name string) (string, error) {
-	if secret.AppID <= 0 {
-		return "", fmt.Errorf("missing GitHub App ID")
-	}
-	key, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(secret.PrivateKey))
-	if err != nil {
-		return "", fmt.Errorf("invalid GitHub App private key")
-	}
-	now := time.Now()
-	appToken, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
-		Issuer:    strconv.FormatInt(secret.AppID, 10),
-		IssuedAt:  jwt.NewNumericDate(now.Add(-30 * time.Second)),
-		ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
-	}).SignedString(key)
+	appToken, err := appJWT(secret)
 	if err != nil {
 		return "", err
 	}
@@ -143,25 +131,67 @@ func (a *app) githubJIT(ctx context.Context, r route, secret credentials, j job,
 }
 
 func (a *app) githubPost(ctx context.Context, token, path string, input, output any) error {
-	body, err := json.Marshal(input)
-	if err != nil {
-		return err
+	_, err := a.githubDo(ctx, http.MethodPost, token, path, input, output, http.StatusCreated)
+	return err
+}
+
+// githubDo calls the GitHub API and returns the response headers. The status
+// is part of the error so callers can tell a missing resource from an outage.
+func (a *app) githubDo(ctx context.Context, method, token, path string, input, output any, want int) (http.Header, error) {
+	var payload io.Reader
+	if input != nil {
+		body, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		payload = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.github.com"+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, "https://api.github.com"+path, payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
+	if input != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	res, err := a.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusCreated {
-		return fmt.Errorf("GitHub returned HTTP %d for %s", res.StatusCode, path)
+	if res.StatusCode != want {
+		return nil, &githubError{Status: res.StatusCode, Path: path}
 	}
-	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(output)
+	if output == nil {
+		return res.Header, nil
+	}
+	return res.Header, json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(output)
+}
+
+type githubError struct {
+	Status int
+	Path   string
+}
+
+func (e *githubError) Error() string {
+	return fmt.Sprintf("GitHub returned HTTP %d for %s", e.Status, e.Path)
+}
+
+// appJWT signs the short-lived token that authenticates as the GitHub App.
+func appJWT(secret credentials) (string, error) {
+	if secret.AppID <= 0 {
+		return "", fmt.Errorf("missing GitHub App ID")
+	}
+	key, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(secret.PrivateKey))
+	if err != nil {
+		return "", fmt.Errorf("invalid GitHub App private key")
+	}
+	now := time.Now()
+	return jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
+		Issuer:    strconv.FormatInt(secret.AppID, 10),
+		IssuedAt:  jwt.NewNumericDate(now.Add(-30 * time.Second)),
+		ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+	}).SignedString(key)
 }

@@ -102,6 +102,7 @@ func (a *app) webhook(ctx context.Context, name string, req events.LambdaFunctio
 		ID:          digest(fmt.Sprintf("%s/%d/%d/%d", name, workflow.Repository.ID, workflow.Job.ID, workflow.Job.Attempt)),
 		Route:       name,
 		RepoID:      workflow.Repository.ID,
+		JobID:       workflow.Job.ID,
 		Repository:  repository,
 		Profile:     p,
 		CallbackURL: callbackURL,

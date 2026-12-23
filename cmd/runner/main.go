@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -78,8 +79,24 @@ func validStart(start runnerapi.Start) bool {
 
 func (w *worker) runJob(start runnerapi.Start) {
 	result := "bootstrap_failed"
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	cfg, err := w.post(ctx, start.CallbackURL+"/bootstrap", start.Ticket)
+	// A throttled Lambda (429) never ran the handler, so the ticket is intact and
+	// the call can safely be repeated until the deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	var cfg []byte
+	var err error
+	for {
+		cfg, err = w.post(ctx, start.CallbackURL+"/bootstrap", start.Ticket)
+		var status *statusError
+		if err == nil || !errors.As(err, &status) || status.code != http.StatusTooManyRequests {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(3 * time.Second):
+			continue
+		}
+		break
+	}
 	cancel()
 	if err != nil {
 		log.Printf("runner bootstrap failed: %v", err)
@@ -111,6 +128,10 @@ func (w *worker) runJob(start runnerapi.Start) {
 	}
 }
 
+type statusError struct{ code int }
+
+func (e *statusError) Error() string { return fmt.Sprintf("controller returned HTTP %d", e.code) }
+
 func (w *worker) post(ctx context.Context, endpoint string, payload any) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -127,7 +148,7 @@ func (w *worker) post(ctx context.Context, endpoint string, payload any) ([]byte
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
-		return nil, fmt.Errorf("controller returned HTTP %d", resp.StatusCode)
+		return nil, &statusError{code: resp.StatusCode}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 }

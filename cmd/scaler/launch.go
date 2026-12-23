@@ -38,6 +38,20 @@ func (a *app) launch(ctx context.Context, j job) error {
 	if err != nil || !acquired {
 		return err
 	}
+	if r, ok := a.Routes[j.Route]; ok && r.Provider == "github" && j.JobID > 0 {
+		status, err := a.githubJobStatus(ctx, r, j)
+		if err != nil {
+			return err
+		}
+		if status != "queued" && status != "waiting" && status != "pending" {
+			// Cancelled, finished or taken by another runner while it waited.
+			if err := a.jobs.releaseSlot(ctx, j.ID); err != nil {
+				return err
+			}
+			log.Printf("job %s of %s is %s on GitHub, no VM needed", j.ID, j.Repository, status)
+			return a.jobs.finish(ctx, j.ID, pendingLaunch)
+		}
+	}
 	if j.Profile.MaxConcurrent > 0 {
 		held, err := a.jobs.acquireSlot(ctx, j, now)
 		if err != nil {
@@ -152,6 +166,7 @@ func (a *app) stop(ctx context.Context, j job) error {
 }
 
 func (a *app) retryWork(ctx context.Context) error {
+	a.redeliverFailed(ctx)
 	expired, err := a.jobs.expiredSlots(ctx, time.Now().Unix())
 	if err != nil {
 		log.Printf("list expired runner slots: %v", err)

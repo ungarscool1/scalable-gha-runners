@@ -178,3 +178,34 @@ func TestLaunchHonorsProfileLimit(t *testing.T) {
 		t.Fatal("an unlimited profile must not touch the slot counter")
 	}
 }
+
+func TestLaunchSkipsJobsGitHubNoLongerQueues(t *testing.T) {
+	j := job{
+		ID:          strings.Repeat("a", 64),
+		Ticket:      strings.Repeat("b", 64),
+		ClientToken: strings.Repeat("c", 64),
+		Route:       "r",
+		Repository:  "o/r",
+		JobID:       42,
+		Pending:     pendingLaunch,
+		LaunchBy:    time.Now().Add(time.Minute).Unix(),
+	}
+	for _, test := range []struct {
+		status string
+		runs   int
+	}{{"queued", 1}, {"completed", 0}, {"in_progress", 0}, {"gone", 0}} {
+		store := &lifecycleStore{saved: j}
+		backend := &microvmStub{runs: make([]*lambdamicrovms.RunMicrovmInput, 1)} // skip the simulated failure
+		scaler := &app{
+			jobs: store, microvms: backend,
+			configuration: configuration{Routes: map[string]route{"r": {Provider: "github"}}},
+			jobStatus:     func(context.Context, route, job) (string, error) { return test.status, nil },
+		}
+		if err := scaler.launch(context.Background(), j); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(backend.runs) - 1; got != test.runs {
+			t.Errorf("status %q started %d VMs, want %d", test.status, got, test.runs)
+		}
+	}
+}

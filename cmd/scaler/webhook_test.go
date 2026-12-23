@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -152,5 +153,29 @@ func TestDefaultProfile(t *testing.T) {
 		if ok != test.want || (ok && p.Name != "microvm") {
 			t.Errorf("matchProfile(%v) = %q, %v", test.labels, p.Name, ok)
 		}
+	}
+}
+
+func TestSelectRedeliveries(t *testing.T) {
+	now := time.Now()
+	at := func(minutes int) time.Time { return now.Add(-time.Duration(minutes) * time.Minute) }
+	list := []delivery{
+		{ID: 1, GUID: "a", Event: "workflow_job", Action: "queued", StatusCode: 429, DeliveredAt: at(1), InstallationID: 7},
+		{ID: 2, GUID: "b", Event: "workflow_job", Action: "queued", StatusCode: 429, DeliveredAt: at(2), InstallationID: 7},
+		{ID: 3, GUID: "b", Event: "workflow_job", Action: "queued", StatusCode: 202, DeliveredAt: at(1), InstallationID: 7}, // redelivered fine
+		{ID: 4, GUID: "c", Event: "workflow_job", Action: "completed", StatusCode: 429, DeliveredAt: at(3), InstallationID: 7},
+		{ID: 5, GUID: "d", Event: "workflow_job", Action: "queued", StatusCode: 401, DeliveredAt: at(3), InstallationID: 7},
+		{ID: 6, GUID: "e", Event: "workflow_job", Action: "queued", StatusCode: 503, DeliveredAt: at(4), InstallationID: 7},
+		{ID: 7, GUID: "f", Event: "workflow_job", Action: "queued", StatusCode: 429, DeliveredAt: at(5), InstallationID: 8},
+		{ID: 8, GUID: "g", Event: "workflow_job", Action: "queued", StatusCode: 429, DeliveredAt: now.Add(-launchWindow - time.Minute), InstallationID: 7},
+		{ID: 9, GUID: "e", Event: "workflow_job", Action: "queued", StatusCode: 503, DeliveredAt: at(9), InstallationID: 7}, // older attempt of e
+	}
+	got := selectRedeliveries(list, 7, now, 10)
+	want := []int64{1, 6}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("selected %v, want %v", got, want)
+	}
+	if got := selectRedeliveries(list, 7, now, 1); len(got) != 1 {
+		t.Fatalf("limit ignored: %v", got)
 	}
 }
