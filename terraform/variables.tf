@@ -47,6 +47,7 @@ variable "profiles" {
     storage_driver   = optional(string, "vfs")
     docker_dns       = optional(string, "169.254.169.253")
     egress_connector = optional(string)
+    max_concurrent   = optional(number, 10)
   }))
 
   validation {
@@ -58,9 +59,10 @@ variable "profiles" {
       p.idle_seconds >= 60 && p.max_seconds > p.idle_seconds && p.max_seconds <= 28800 &&
       alltrue([for label in p.labels : can(regex("^[a-z0-9][a-z0-9-]{0,39}$", label))]) &&
       (p.provider == "github" || length(p.labels) == 0) &&
-      contains(["vfs", "overlay2"], p.storage_driver)
+      contains(["vfs", "overlay2"], p.storage_driver) &&
+      p.max_concurrent >= 0 && floor(p.max_concurrent) == p.max_concurrent
     ])
-    error_message = "Use lowercase profile names and labels, a supported MicroVM size, valid timeouts up to 8 hours, and vfs or overlay2. Gitea uses one profile label per job."
+    error_message = "Use lowercase profile names and labels, a supported MicroVM size, valid timeouts up to 8 hours, and vfs or overlay2. Gitea uses one profile label per job. max_concurrent is a whole number, 0 meaning unlimited."
   }
 }
 

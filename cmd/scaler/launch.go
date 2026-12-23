@@ -25,6 +25,9 @@ const (
 func (a *app) launch(ctx context.Context, j job) error {
 	now := time.Now().Unix()
 	if now >= j.LaunchBy {
+		if err := a.jobs.releaseSlot(ctx, j.ID); err != nil {
+			return err
+		}
 		if err := a.jobs.finish(ctx, j.ID, pendingLaunch); err != nil {
 			return err
 		}
@@ -34,6 +37,18 @@ func (a *app) launch(ctx context.Context, j job) error {
 	acquired, err := a.jobs.lease(ctx, j, now)
 	if err != nil || !acquired {
 		return err
+	}
+	if j.Profile.MaxConcurrent > 0 {
+		held, err := a.jobs.acquireSlot(ctx, j, now)
+		if err != nil {
+			return err
+		}
+		if !held {
+			// The retry schedule picks the job up again once a runner exits,
+			// until its launch window closes.
+			log.Printf("profile %s is at its limit of %d runners, %s waits", j.Profile.Name, j.Profile.MaxConcurrent, j.ID)
+			return nil
+		}
 	}
 	parameters, err := json.Marshal(runnerapi.Start{
 		Ticket:      runnerapi.Ticket{Job: j.ID, Value: j.Ticket},
@@ -126,10 +141,24 @@ func (a *app) stop(ctx context.Context, j job) error {
 		return fmt.Errorf("TerminateMicrovm: %w", err)
 	}
 	log.Printf("termination accepted for %s", j.MicroVMID)
+	if err := a.jobs.releaseSlot(ctx, j.ID); err != nil {
+		return err
+	}
 	return a.jobs.finish(ctx, j.ID, pendingStop)
 }
 
 func (a *app) retryWork(ctx context.Context) error {
+	expired, err := a.jobs.expiredSlots(ctx, time.Now().Unix())
+	if err != nil {
+		log.Printf("list expired runner slots: %v", err)
+	}
+	for _, j := range expired {
+		if err := a.jobs.releaseSlot(ctx, j.ID); err != nil {
+			log.Printf("release expired slot of %s: %v", j.ID, err)
+			continue
+		}
+		log.Printf("released the slot of %s in profile %s after its maximum duration", j.ID, j.Slot)
+	}
 	for _, phase := range []string{pendingStop, pendingLaunch} {
 		jobs, err := a.jobs.due(ctx, phase, time.Now().Unix())
 		if err != nil {

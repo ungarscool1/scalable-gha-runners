@@ -144,6 +144,7 @@ func (a *app) matchProfile(r route, requested []string) (profile, bool) {
 		}
 		if foundName && allMatch {
 			selected = p
+			selected.Name = name
 			matches++
 		}
 	}

@@ -27,6 +27,8 @@ type job struct {
 	LaunchBy    int64   `dynamodbav:"launch_by"`
 	Expires     int64   `dynamodbav:"expires_at"`
 	Claimed     bool    `dynamodbav:"claimed,omitempty"`
+	Slot        string  `dynamodbav:"slot,omitempty"`
+	SlotUntil   int64   `dynamodbav:"slot_until,omitempty"`
 }
 
 type jobStore interface {
@@ -38,6 +40,9 @@ type jobStore interface {
 	due(context.Context, string, int64) ([]job, error)
 	get(context.Context, string) (job, error)
 	claim(context.Context, string, string, int64) (bool, error)
+	acquireSlot(context.Context, job, int64) (bool, error)
+	releaseSlot(context.Context, string) error
+	expiredSlots(context.Context, int64) ([]job, error)
 }
 
 type dynamoStore struct {
@@ -172,6 +177,119 @@ func (s dynamoStore) claim(ctx context.Context, id, ticket string, now int64) (b
 		},
 	})
 	return conditional(err)
+}
+
+// A profile's running VMs are counted in a separate item of the same table.
+// The job and the counter change in one transaction, so a retried launch or
+// stop never counts twice.
+func slotKey(profile string) map[string]types.AttributeValue {
+	return jobKey("slots#" + profile)
+}
+
+func (s dynamoStore) acquireSlot(ctx context.Context, j job, now int64) (bool, error) {
+	until := now + int64(j.Profile.MaximumSeconds) + 300
+	_, err := s.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+		{Update: &types.Update{
+			TableName:                &s.table,
+			Key:                      jobKey(j.ID),
+			ConditionExpression:      aws.String("attribute_not_exists(#slot)"),
+			UpdateExpression:         aws.String("SET #slot = :slot, #until = :until"),
+			ExpressionAttributeNames: map[string]string{"#slot": "slot", "#until": "slot_until"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":slot":  stringValue(j.Profile.Name),
+				":until": number(until),
+			},
+		}},
+		{Update: &types.Update{
+			TableName:                &s.table,
+			Key:                      slotKey(j.Profile.Name),
+			ConditionExpression:      aws.String("attribute_not_exists(#active) OR #active < :max"),
+			UpdateExpression:         aws.String("ADD #active :one"),
+			ExpressionAttributeNames: map[string]string{"#active": "active"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":max": number(int64(j.Profile.MaxConcurrent)),
+				":one": number(1),
+			},
+		}},
+	}})
+	if err == nil {
+		return true, nil
+	}
+	var cancelled *types.TransactionCanceledException
+	if errors.As(err, &cancelled) && len(cancelled.CancellationReasons) == 2 {
+		failed := func(i int) bool {
+			return aws.ToString(cancelled.CancellationReasons[i].Code) == "ConditionalCheckFailed"
+		}
+		if failed(0) {
+			return true, nil // this job already holds its slot
+		}
+		if failed(1) {
+			return false, nil // at capacity
+		}
+	}
+	return false, err
+}
+
+func (s dynamoStore) releaseSlot(ctx context.Context, id string) error {
+	j, err := s.get(ctx, id)
+	if err != nil || j.Slot == "" {
+		return err
+	}
+	_, err = s.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+		{Update: &types.Update{
+			TableName:                &s.table,
+			Key:                      jobKey(id),
+			ConditionExpression:      aws.String("#slot = :slot"),
+			UpdateExpression:         aws.String("REMOVE #slot, #until"),
+			ExpressionAttributeNames: map[string]string{"#slot": "slot", "#until": "slot_until"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":slot": stringValue(j.Slot),
+			},
+		}},
+		{Update: &types.Update{
+			TableName:                &s.table,
+			Key:                      slotKey(j.Slot),
+			UpdateExpression:         aws.String("ADD #active :minus"),
+			ExpressionAttributeNames: map[string]string{"#active": "active"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":minus": number(-1),
+			},
+		}},
+	}})
+	var cancelled *types.TransactionCanceledException
+	if errors.As(err, &cancelled) {
+		return nil // another call released it first
+	}
+	return err
+}
+
+// expiredSlots returns jobs whose VM must be gone by now but never released
+// its slot, for example after a crash that skipped the completion call.
+func (s dynamoStore) expiredSlots(ctx context.Context, now int64) ([]job, error) {
+	var jobs []job
+	var start map[string]types.AttributeValue
+	for {
+		out, err := s.client.Scan(ctx, &dynamodb.ScanInput{
+			TableName:                &s.table,
+			FilterExpression:         aws.String("attribute_exists(#slot) AND #until < :now"),
+			ExpressionAttributeNames: map[string]string{"#slot": "slot", "#until": "slot_until"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":now": number(now),
+			},
+			ExclusiveStartKey: start,
+		})
+		if err != nil {
+			return nil, err
+		}
+		var page []job
+		if err := attributevalue.UnmarshalListOfMaps(out.Items, &page); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, page...)
+		if start = out.LastEvaluatedKey; start == nil {
+			return jobs, nil
+		}
+	}
 }
 
 func jobKey(id string) map[string]types.AttributeValue {

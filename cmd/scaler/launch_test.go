@@ -42,6 +42,8 @@ func (s *lifecycleStore) queueStop(_ context.Context, _ string, _ int64) (bool, 
 	return true, nil
 }
 
+func (s *lifecycleStore) releaseSlot(context.Context, string) error { return nil }
+
 func (s *lifecycleStore) finish(_ context.Context, _ string, phase string) error {
 	s.saved.Terminated = phase == pendingStop
 	s.saved.Pending = ""
@@ -125,5 +127,54 @@ func TestMicrovmLifecycle(t *testing.T) {
 	}
 	if len(backend.stops) != 1 || backend.stops[0] != "mvm-example" || !store.saved.Terminated {
 		t.Fatalf("expected one termination of the stored VM, got %v", backend.stops)
+	}
+}
+
+type slotStore struct {
+	jobStore
+	allow    bool
+	acquired int
+	released []string
+}
+
+func (s *slotStore) lease(context.Context, job, int64) (bool, error) { return true, nil }
+
+func (s *slotStore) acquireSlot(context.Context, job, int64) (bool, error) {
+	s.acquired++
+	return s.allow, nil
+}
+
+func (s *slotStore) releaseSlot(_ context.Context, id string) error {
+	s.released = append(s.released, id)
+	return nil
+}
+
+func (s *slotStore) recordVM(context.Context, string, string) error { return nil }
+
+func TestLaunchHonorsProfileLimit(t *testing.T) {
+	j := job{
+		ID:          strings.Repeat("a", 64),
+		Ticket:      strings.Repeat("b", 64),
+		ClientToken: strings.Repeat("c", 64),
+		Pending:     pendingLaunch,
+		LaunchBy:    time.Now().Add(time.Minute).Unix(),
+		Profile:     profile{Name: "p", MaxConcurrent: 2},
+	}
+	store := &slotStore{}
+	backend := &microvmStub{runs: make([]*lambdamicrovms.RunMicrovmInput, 1)} // skip the simulated failure
+	scaler := &app{jobs: store, microvms: backend}
+
+	if err := scaler.launch(context.Background(), j); err != nil || len(backend.runs) != 1 {
+		t.Fatalf("job at capacity started a VM: err=%v runs=%d", err, len(backend.runs)-1)
+	}
+	store.allow = true
+	if err := scaler.launch(context.Background(), j); err != nil || len(backend.runs) != 2 {
+		t.Fatalf("job below capacity did not start: err=%v runs=%d", err, len(backend.runs)-1)
+	}
+
+	j.Profile.MaxConcurrent = 0
+	before := store.acquired
+	if err := scaler.launch(context.Background(), j); err != nil || store.acquired != before {
+		t.Fatal("an unlimited profile must not touch the slot counter")
 	}
 }

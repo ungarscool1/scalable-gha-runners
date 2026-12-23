@@ -44,6 +44,8 @@ func (r route) allows(repository string, id int64) bool {
 }
 
 type profile struct {
+	Name             string   `json:"-"`
+	MaxConcurrent    int      `json:"max_concurrent"`
 	Provider         string   `json:"provider"`
 	Labels           []string `json:"labels"`
 	ImageARN         string   `json:"image_arn"`

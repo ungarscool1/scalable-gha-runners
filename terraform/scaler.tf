@@ -51,7 +51,7 @@ resource "aws_iam_role_policy" "lambda" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"]
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Scan"]
         Resource = aws_dynamodb_table.jobs.arn
       },
       {
@@ -115,6 +115,7 @@ resource "aws_lambda_function" "scaler" {
             log_group         = aws_cloudwatch_log_group.runners.name
             execution_role    = aws_iam_role.runner_logs.arn
             maximum_seconds   = p.max_seconds
+            max_concurrent    = p.max_concurrent
           }
         }
       })
