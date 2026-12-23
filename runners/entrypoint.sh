@@ -58,7 +58,7 @@ done
 # has plenty of memory. Keep the workspace and the tool caches in memory so
 # that large checkouts, Go builds and Terraform providers do not fill the disk.
 mkdir -p /home/runner/_work /home/runner/.cache
-mount -t tmpfs -o size=3g,mode=0755 tmpfs /home/runner/_work
+mount -t tmpfs -o size=5g,mode=0755 tmpfs /home/runner/_work
 mount -t tmpfs -o size=1g,mode=0755 tmpfs /home/runner/.cache
 
 config="$(cat)"
