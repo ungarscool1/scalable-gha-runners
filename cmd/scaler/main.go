@@ -28,6 +28,7 @@ type route struct {
 	InstanceURL    string           `json:"instance_url"`
 	SecretARN      string           `json:"secret_arn"`
 	Profiles       []string         `json:"profiles"`
+	DefaultProfile string           `json:"default_profile"`
 }
 
 // allows reports whether the route accepts a repository, either through an

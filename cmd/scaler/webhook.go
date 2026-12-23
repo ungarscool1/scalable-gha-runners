@@ -148,7 +148,30 @@ func (a *app) matchProfile(r route, requested []string) (profile, bool) {
 			matches++
 		}
 	}
+	if matches == 0 {
+		return a.defaultProfile(r, requested)
+	}
 	return selected, matches == 1
+}
+
+// defaultProfile lets a route opt in to serving jobs that do not name a
+// profile, such as a bare `runs-on: self-hosted`. Every requested label must
+// still be one of the profile's labels.
+func (a *app) defaultProfile(r route, requested []string) (profile, bool) {
+	p, ok := a.Profiles[r.DefaultProfile]
+	if r.DefaultProfile == "" || !ok || p.Provider != r.Provider || !slices.Contains(r.Profiles, r.DefaultProfile) || len(requested) == 0 {
+		return profile{}, false
+	}
+	for _, label := range requested {
+		if r.Provider == "github" {
+			label = strings.ToLower(label)
+		}
+		if !slices.Contains(p.Labels, label) {
+			return profile{}, false
+		}
+	}
+	p.Name = r.DefaultProfile
+	return p, true
 }
 
 func requestBody(req events.LambdaFunctionURLRequest, limit int) ([]byte, bool) {

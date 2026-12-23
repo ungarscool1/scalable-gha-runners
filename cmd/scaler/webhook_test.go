@@ -128,3 +128,29 @@ func TestRouteAllows(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultProfile(t *testing.T) {
+	a := app{configuration: configuration{Profiles: map[string]profile{
+		"microvm": {Provider: "github", Labels: []string{"linux", "microvm", "self-hosted"}},
+	}}}
+	r := route{Provider: "github", Profiles: []string{"microvm"}}
+	if _, ok := a.matchProfile(r, []string{"self-hosted"}); ok {
+		t.Fatal("a bare self-hosted label matched without default_profile")
+	}
+	r.DefaultProfile = "microvm"
+	for _, test := range []struct {
+		labels []string
+		want   bool
+	}{
+		{[]string{"self-hosted"}, true},
+		{[]string{"Self-Hosted", "linux"}, true},
+		{[]string{"self-hosted", "gpu"}, false},
+		{[]string{"ubuntu-24.04"}, false},
+		{[]string{"self-hosted", "microvm"}, true},
+	} {
+		p, ok := a.matchProfile(r, test.labels)
+		if ok != test.want || (ok && p.Name != "microvm") {
+			t.Errorf("matchProfile(%v) = %q, %v", test.labels, p.Name, ok)
+		}
+	}
+}

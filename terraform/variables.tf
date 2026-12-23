@@ -76,6 +76,7 @@ variable "routes" {
     instance_url    = optional(string, "")
     secret_arn      = string
     profiles        = set(string)
+    default_profile = optional(string, "")
   }))
 
   validation {
@@ -87,10 +88,11 @@ variable "routes" {
         for repo, id in r.repositories : id > 0 && can(regex("^[a-z0-9_.-]+/[a-z0-9_.-]+$", repo))
       ]) &&
       length(r.profiles) > 0 &&
+      (r.default_profile == "" || contains(r.profiles, r.default_profile)) &&
       (r.provider == "github" ? r.installation_id > 0 && r.runner_group_id > 0 :
         r.provider == "gitea" && length(r.repositories) == 1 && can(regex("^https://[A-Za-z0-9][A-Za-z0-9.:-]*(/[^?#]*)?$", r.instance_url))
       )
     ])
-    error_message = "Use lowercase owner/repository keys or owners (GitHub only). Provide an installation and runner group for GitHub or a single repository and HTTPS instance URL for Gitea."
+    error_message = "Use lowercase owner/repository keys or owners (GitHub only). default_profile must be one of the route profiles. Provide an installation and runner group for GitHub or a single repository and HTTPS instance URL for Gitea."
   }
 }
