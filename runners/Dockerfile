@@ -4,8 +4,6 @@ ARG NODE_VERSION=24.15.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git gosu jq openssh-client unzip xz-utils zip \
-      postgresql-client mysql-client sqlite3 build-essential pkg-config make \
-      python3-pip python3-venv netcat-openbsd dnsutils rsync wget tree shellcheck acl \
     && install -d -m 0755 /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
     && chmod a+r /etc/apt/keyrings/docker.asc \
@@ -24,6 +22,46 @@ RUN case "${TARGETARCH}" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) exit 1 ;;
     && rm "${archive}" SHASUMS256.txt \
     && groupadd --system runner \
     && useradd --system --gid runner --groups docker --create-home --shell /bin/bash runner
+
+# Tools carried over from the previous self-hosted runner image.
+ARG GO_VERSION=1.26.2
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      apt-transport-https gpg gnupg2 sudo tar gzip \
+      clang clang-format cmake make gcc g++ pkg-config python3.12-venv python3.12-dev python3-pip \
+      maven openjdk-17-jdk yq postgresql postgresql-client mysql-server mysql-client \
+      acl aria2 autoconf automake binutils bison brotli bzip2 coreutils dbus dnsutils dpkg dpkg-dev \
+      fakeroot file findutils flex fonts-noto-color-emoji ftp haveged iproute2 iputils-ping \
+      libnss3-tools libsqlite3-dev libssl-dev libtool libyaml-dev locales lz4 m4 mediainfo mercurial \
+      net-tools netcat-openbsd p7zip-full p7zip-rar parallel patchelf pigz pollinate python-is-python3 rpm \
+      rsync shellcheck sphinxsearch sqlite3 ssh sshpass swig systemd-coredump telnet texinfo time tk \
+      tree tzdata upx wget xvfb zsync \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN case "${TARGETARCH}" in \
+      amd64) aws_arch=x86_64 ;; \
+      arm64) aws_arch=aarch64 ;; \
+      *) exit 1 ;; \
+    esac \
+    && cd /tmp \
+    && curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${aws_arch}.zip" -o awscliv2.zip \
+    && unzip -q awscliv2.zip && ./aws/install \
+    && rm -rf aws awscliv2.zip \
+    && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" | tar -C /usr/local -xz \
+    && ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/ \
+    && version="$(curl -fsSL https://dl.k8s.io/release/stable.txt)" \
+    && curl -fsSLO "https://dl.k8s.io/release/${version}/bin/linux/${TARGETARCH}/kubectl" \
+    && curl -fsSLO "https://dl.k8s.io/release/${version}/bin/linux/${TARGETARCH}/kubectl.sha256" \
+    && echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check \
+    && install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl \
+    && rm -f kubectl kubectl.sha256 \
+    && curl -fsSL https://packages.buildkite.com/helm-linux/helm-debian/gpgkey | gpg --dearmor -o /usr/share/keyrings/helm.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/helm.gpg] https://packages.buildkite.com/helm-linux/helm-debian/any/ any main" > /etc/apt/sources.list.d/helm-stable-debian.list \
+    && apt-get update && apt-get install -y --no-install-recommends helm \
+    && rm -rf /var/lib/apt/lists/* \
+    && corepack enable pnpm yarn \
+    && echo "runner ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/runner \
+    && chmod 0440 /etc/sudoers.d/runner
 
 COPY entrypoint.sh job-started.sh /usr/local/bin/
 WORKDIR /home/runner
