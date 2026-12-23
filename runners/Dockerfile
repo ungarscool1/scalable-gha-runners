@@ -23,20 +23,24 @@ RUN case "${TARGETARCH}" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) exit 1 ;;
     && groupadd --system runner \
     && useradd --system --gid runner --groups docker --create-home --shell /bin/bash runner
 
-# Tools carried over from the previous self-hosted runner image.
+# Tools carried over from the previous self-hosted runner image. The MicroVM
+# root disk is 8 GiB whatever the memory tier, and jobs need most of it for
+# Docker layers, so the heavy and rarely used packages of the old image are
+# left out: the MySQL and PostgreSQL servers (use service containers), the JDK
+# and Maven, LLVM and clang, xvfb and Mercurial.
 ARG GO_VERSION=1.26.2
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       apt-transport-https gpg gnupg2 sudo tar gzip \
-      clang clang-format cmake make gcc g++ pkg-config python3.12-venv python3.12-dev python3-pip \
-      maven openjdk-17-jdk yq postgresql postgresql-client mysql-server mysql-client \
+      cmake make gcc g++ pkg-config python3.12-venv python3.12-dev python3-pip \
+      yq postgresql-client mysql-client \
       acl aria2 autoconf automake binutils bison brotli bzip2 coreutils dbus dnsutils dpkg dpkg-dev \
-      fakeroot file findutils flex fonts-noto-color-emoji ftp haveged iproute2 iputils-ping \
-      libnss3-tools libsqlite3-dev libssl-dev libtool libyaml-dev locales lz4 m4 mediainfo mercurial \
-      net-tools netcat-openbsd p7zip-full p7zip-rar parallel patchelf pigz pollinate python-is-python3 rpm \
-      rsync shellcheck sphinxsearch sqlite3 ssh sshpass swig systemd-coredump telnet texinfo time tk \
-      tree tzdata upx wget xvfb zsync \
-    && rm -rf /var/lib/apt/lists/*
+      fakeroot file findutils flex ftp haveged iproute2 iputils-ping \
+      libnss3-tools libsqlite3-dev libssl-dev libtool libyaml-dev locales lz4 m4 \
+      net-tools netcat-openbsd p7zip-full parallel patchelf pigz python-is-python3 rpm \
+      rsync shellcheck sqlite3 ssh sshpass swig telnet time \
+      tree tzdata wget zsync \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN case "${TARGETARCH}" in \
       amd64) aws_arch=x86_64 ;; \
