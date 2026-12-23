@@ -64,7 +64,7 @@ terraform -chdir=terraform apply scaler.tfplan
 terraform -chdir=terraform output -json webhook_urls
 ```
 
-Le profil choisit la taille de la MicroVM, le délai d’attente d’un job, la durée maximale et le stockage Docker. Par défaut, la taille est de 2 Gio avec 32 Go de disque et le driver Docker est `vfs`. Le DNS Docker utilise `169.254.169.253` par défaut. Ajuster `docker_dns` pour un réseau qui utilise un autre résolveur. [Tailles des MicroVMs](https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html#microvms-sizing) · [Retour d’expérience Docker et DNS](https://awsteele.com/blog/2026/06/23/some-notes-on-lambda-microvms.html)
+Le profil choisit la taille de la MicroVM, le délai d’attente d’un job, la durée maximale et le stockage Docker. Par défaut, la taille est de 2 Gio avec 32 Go de disque et le driver Docker est `overlay2`, avec repli automatique sur `vfs` si `dockerd` ne démarre pas. Le DNS Docker utilise `169.254.169.253` par défaut. Ajuster `docker_dns` pour un réseau qui utilise un autre résolveur. [Tailles des MicroVMs](https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html#microvms-sizing) · [Retour d’expérience Docker et DNS](https://awsteele.com/blog/2026/06/23/some-notes-on-lambda-microvms.html)
 
 Chaque profil plafonne ses MicroVMs simultanées avec `max_concurrent` (10 par défaut, `0` pour désactiver). Au-delà, la demande reste en attente et le rappel de chaque minute la relance dès qu’un runner termine, tant que sa fenêtre de lancement de 15 minutes n’est pas close. DynamoDB tient un compteur par profil, mis à jour avec le job dans une même transaction. Un balayage libère les emplacements dont la VM a dépassé sa durée maximale sans signaler sa sortie. Ce plafond ne remplace pas les quotas AWS du compte.
 

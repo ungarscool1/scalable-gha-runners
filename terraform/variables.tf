@@ -44,7 +44,7 @@ variable "profiles" {
     memory_mib       = optional(number, 2048)
     max_seconds      = optional(number, 21600)
     idle_seconds     = optional(number, 600)
-    storage_driver   = optional(string, "vfs")
+    storage_driver   = optional(string, "overlay2")
     docker_dns       = optional(string, "169.254.169.253")
     egress_connector = optional(string)
     max_concurrent   = optional(number, 10)
