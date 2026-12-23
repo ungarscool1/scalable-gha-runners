@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -30,6 +31,7 @@ type job struct {
 	JobID       int64   `dynamodbav:"job_id,omitempty"`
 	Slot        string  `dynamodbav:"slot,omitempty"`
 	SlotUntil   int64   `dynamodbav:"slot_until,omitempty"`
+	LaunchedAt  int64   `dynamodbav:"launched_at,omitempty"`
 }
 
 type jobStore interface {
@@ -45,6 +47,9 @@ type jobStore interface {
 	releaseSlot(context.Context, string) error
 	expiredSlots(context.Context, int64) ([]job, error)
 	claimSweep(context.Context, string, int64, int64) (bool, error)
+	runnerCapacity(context.Context, string, int64) (int, error)
+	rememberCallback(context.Context, string) error
+	callback(context.Context) (string, error)
 }
 
 type dynamoStore struct {
@@ -85,10 +90,11 @@ func (s dynamoStore) recordVM(ctx context.Context, id, microVMID string) error {
 		TableName:           &s.table,
 		Key:                 jobKey(id),
 		ConditionExpression: aws.String("pending = :phase"),
-		UpdateExpression:    aws.String("SET microvm_id = :microvm REMOVE pending, next_attempt"),
+		UpdateExpression:    aws.String("SET microvm_id = :microvm, launched_at = :now REMOVE pending, next_attempt"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":phase":   stringValue(pendingLaunch),
 			":microvm": stringValue(microVMID),
+			":now":     number(time.Now().Unix()),
 		},
 	})
 	_, err = conditional(err)
@@ -329,4 +335,59 @@ func conditional(err error) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// runnerCapacity counts the runners of a route that can still pick up a
+// queued job: launches waiting for capacity, and VMs started less than
+// three minutes ago, which is longer than a VM waits for a job.
+func (s dynamoStore) runnerCapacity(ctx context.Context, route string, now int64) (int, error) {
+	count := 0
+	var start map[string]types.AttributeValue
+	for {
+		out, err := s.client.Scan(ctx, &dynamodb.ScanInput{
+			TableName:        &s.table,
+			FilterExpression: aws.String("#route = :route AND (#pending = :launch OR (attribute_exists(microvm_id) AND attribute_not_exists(#terminated) AND launched_at > :recent))"),
+			ExpressionAttributeNames: map[string]string{
+				"#route": "route", "#pending": "pending", "#terminated": "terminated",
+			},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":route":  stringValue(route),
+				":launch": stringValue(pendingLaunch),
+				":recent": number(now - 180),
+			},
+			Select:            types.SelectCount,
+			ExclusiveStartKey: start,
+		})
+		if err != nil {
+			return 0, err
+		}
+		count += int(out.Count)
+		if start = out.LastEvaluatedKey; start == nil {
+			return count, nil
+		}
+	}
+}
+
+// The scheduled run has no HTTP request, so the webhook leaves its own
+// address in the table for the backfill to use.
+func (s dynamoStore) rememberCallback(ctx context.Context, url string) error {
+	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 &s.table,
+		Key:                       jobKey("config#callback"),
+		UpdateExpression:          aws.String("SET callback_url = :url"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":url": stringValue(url)},
+	})
+	return err
+}
+
+func (s dynamoStore) callback(ctx context.Context) (string, error) {
+	out, err := s.client.GetItem(ctx, &dynamodb.GetItemInput{TableName: &s.table, Key: jobKey("config#callback"), ConsistentRead: aws.Bool(true)})
+	if err != nil || out.Item == nil {
+		return "", err
+	}
+	var item struct {
+		URL string `dynamodbav:"callback_url"`
+	}
+	err = attributevalue.UnmarshalMap(out.Item, &item)
+	return item.URL, err
 }

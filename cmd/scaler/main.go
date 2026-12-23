@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -73,6 +74,11 @@ type app struct {
 	// jobStatus overrides the GitHub lookup in tests.
 	jobStatus func(context.Context, route, job) (string, error)
 	tokens    tokenCache
+
+	callbackMu    sync.Mutex
+	callbackSaved string
+	// queuedJobs overrides the GitHub listing of queued jobs in tests.
+	queuedJobs func(context.Context, route) ([]queuedJob, error)
 }
 
 type microvmClient interface {

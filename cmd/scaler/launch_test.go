@@ -209,3 +209,10 @@ func TestLaunchSkipsOnlyCancelledJobs(t *testing.T) {
 		}
 	}
 }
+
+func (s *lifecycleStore) runnerCapacity(context.Context, string, int64) (int, error) { return 0, nil }
+func (s *lifecycleStore) rememberCallback(context.Context, string) error             { return nil }
+func (s *lifecycleStore) callback(context.Context) (string, error)                   { return "", nil }
+func (s *slotStore) runnerCapacity(context.Context, string, int64) (int, error)      { return 0, nil }
+func (s *slotStore) rememberCallback(context.Context, string) error                  { return nil }
+func (s *slotStore) callback(context.Context) (string, error)                        { return "", nil }

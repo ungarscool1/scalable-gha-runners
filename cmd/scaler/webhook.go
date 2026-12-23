@@ -97,6 +97,7 @@ func (a *app) webhook(ctx context.Context, name string, req events.LambdaFunctio
 		return response(400)
 	}
 	callbackURL := "https://" + req.RequestContext.DomainName
+	a.rememberCallback(ctx, callbackURL)
 	now := time.Now()
 	j := job{
 		ID:          digest(fmt.Sprintf("%s/%d/%d/%d", name, workflow.Repository.ID, workflow.Job.ID, workflow.Job.Attempt)),
@@ -208,4 +209,19 @@ func randomTicket() string {
 	bytes := make([]byte, 32)
 	rand.Read(bytes)
 	return hex.EncodeToString(bytes)
+}
+
+// rememberCallback keeps the Function URL for the scheduled backfill. It is
+// written once per warm Lambda; a failure only delays the backfill.
+func (a *app) rememberCallback(ctx context.Context, url string) {
+	a.callbackMu.Lock()
+	defer a.callbackMu.Unlock()
+	if a.callbackSaved == url {
+		return
+	}
+	if err := a.jobs.rememberCallback(ctx, url); err != nil {
+		log.Printf("save callback URL: %v", err)
+		return
+	}
+	a.callbackSaved = url
 }

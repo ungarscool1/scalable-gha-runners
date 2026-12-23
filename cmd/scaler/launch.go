@@ -170,6 +170,7 @@ func (a *app) stop(ctx context.Context, j job) error {
 
 func (a *app) retryWork(ctx context.Context) error {
 	a.redeliverFailed(ctx)
+	a.backfillQueued(ctx)
 	expired, err := a.jobs.expiredSlots(ctx, time.Now().Unix())
 	if err != nil {
 		log.Printf("list expired runner slots: %v", err)
