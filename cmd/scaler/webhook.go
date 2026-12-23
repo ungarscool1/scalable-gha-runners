@@ -18,7 +18,10 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 )
 
-const launchWindow = 15 * time.Minute
+// A job may wait this long for capacity. AWS quotas and the per-profile limit
+// can keep it queued for hours when many jobs arrive together. A VM started
+// for a job GitHub already served exits after its idle timeout.
+const launchWindow = 6 * time.Hour
 
 var (
 	functionDomain = regexp.MustCompile(`^[a-z0-9]+\.lambda-url\.[a-z0-9-]+\.on\.aws$`)

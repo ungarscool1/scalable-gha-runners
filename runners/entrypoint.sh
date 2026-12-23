@@ -47,6 +47,13 @@ if ! start_docker "$docker_driver"; then
     fi
 fi
 
+# The MicroVM runtime exports Lambda variables such as AWS_REGION and the
+# execution role credentials. Jobs must not inherit them: AWS_REGION would
+# override a workflow's AWS_DEFAULT_REGION and the role is meant for logs only.
+for name in $(compgen -e | grep -E '^(AWS_|_AWS_|LAMBDA_|_LAMBDA_|_HANDLER$|_X_AMZN)'); do
+    unset "$name"
+done
+
 config="$(cat)"
 export HOME=/home/runner
 cd "$HOME"

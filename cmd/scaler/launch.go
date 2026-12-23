@@ -31,7 +31,7 @@ func (a *app) launch(ctx context.Context, j job) error {
 		if err := a.jobs.finish(ctx, j.ID, pendingLaunch); err != nil {
 			return err
 		}
-		log.Printf("launch window expired for %s", j.ID)
+		log.Printf("launch window expired for %s (%s), the forge job stays queued", j.ID, j.Repository)
 		return nil
 	}
 	acquired, err := a.jobs.lease(ctx, j, now)
@@ -73,6 +73,10 @@ func (a *app) launch(ctx context.Context, j job) error {
 		}},
 	})
 	if err != nil {
+		var quota *types.ServiceQuotaExceededException
+		if errors.As(err, &quota) {
+			return fmt.Errorf("AWS MicroVM quota reached, waiting for a runner to exit: %w", err)
+		}
 		return fmt.Errorf("RunMicrovm: %w", err)
 	}
 	id := aws.ToString(out.MicrovmId)
