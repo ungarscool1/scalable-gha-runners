@@ -63,7 +63,7 @@ RUN case "${TARGETARCH}" in \
     && echo "deb [signed-by=/usr/share/keyrings/helm.gpg] https://packages.buildkite.com/helm-linux/helm-debian/any/ any main" > /etc/apt/sources.list.d/helm-stable-debian.list \
     && apt-get update && apt-get install -y --no-install-recommends helm \
     && rm -rf /var/lib/apt/lists/* \
-    && corepack enable pnpm yarn \
+    && corepack enable pnpm yarn
 
 COPY entrypoint.sh job-started.sh sudo /usr/local/bin/
 WORKDIR /home/runner
