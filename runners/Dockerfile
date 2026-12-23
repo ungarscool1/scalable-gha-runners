@@ -4,6 +4,8 @@ ARG NODE_VERSION=24.15.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git gosu jq openssh-client unzip xz-utils zip \
+      postgresql-client mysql-client sqlite3 build-essential pkg-config make \
+      python3-pip python3-venv netcat-openbsd dnsutils rsync wget tree shellcheck acl \
     && install -d -m 0755 /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
     && chmod a+r /etc/apt/keyrings/docker.asc \

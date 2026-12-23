@@ -97,7 +97,7 @@ resource "aws_lambda_function" "scaler" {
   image_uri                      = var.lambda_image_uri
   timeout                        = 45
   memory_size                    = 256
-  reserved_concurrent_executions = 20
+  reserved_concurrent_executions = var.lambda_reserved_concurrency
 
   environment {
     variables = {

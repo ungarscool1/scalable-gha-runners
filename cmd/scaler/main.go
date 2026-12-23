@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,11 +22,25 @@ import (
 type route struct {
 	Provider       string           `json:"provider"`
 	Repositories   map[string]int64 `json:"repositories"`
+	Owners         []string         `json:"owners"`
 	InstallationID int64            `json:"installation_id"`
 	RunnerGroupID  int64            `json:"runner_group_id"`
 	InstanceURL    string           `json:"instance_url"`
 	SecretARN      string           `json:"secret_arn"`
 	Profiles       []string         `json:"profiles"`
+}
+
+// allows reports whether the route accepts a repository, either through an
+// explicit name and ID pair or through its owner account.
+func (r route) allows(repository string, id int64) bool {
+	if id <= 0 {
+		return false
+	}
+	if want, ok := r.Repositories[repository]; ok {
+		return want == id
+	}
+	owner, _, _ := strings.Cut(repository, "/")
+	return slices.Contains(r.Owners, owner)
 }
 
 type profile struct {

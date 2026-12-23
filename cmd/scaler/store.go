@@ -92,8 +92,11 @@ func (s dynamoStore) queueStop(ctx context.Context, id string, now int64) (bool,
 	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:           &s.table,
 		Key:                 jobKey(id),
-		ConditionExpression: aws.String("attribute_exists(microvm_id) AND attribute_not_exists(terminated) AND attribute_not_exists(pending)"),
+		ConditionExpression: aws.String("attribute_exists(microvm_id) AND attribute_not_exists(#terminated) AND attribute_not_exists(pending)"),
 		UpdateExpression:    aws.String("SET pending = :phase, next_attempt = :now"),
+		ExpressionAttributeNames: map[string]string{
+			"#terminated": "terminated",
+		},
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":phase": stringValue(pendingStop),
 			":now":   number(now),
@@ -105,8 +108,10 @@ func (s dynamoStore) queueStop(ctx context.Context, id string, now int64) (bool,
 func (s dynamoStore) finish(ctx context.Context, id, phase string) error {
 	update := "REMOVE pending, next_attempt"
 	values := map[string]types.AttributeValue{":phase": stringValue(phase)}
+	var names map[string]string
 	if phase == pendingStop {
-		update = "SET terminated = :yes " + update
+		update = "SET #terminated = :yes " + update
+		names = map[string]string{"#terminated": "terminated"}
 		values[":yes"] = &types.AttributeValueMemberBOOL{Value: true}
 	}
 	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
@@ -114,6 +119,7 @@ func (s dynamoStore) finish(ctx context.Context, id, phase string) error {
 		Key:                       jobKey(id),
 		ConditionExpression:       aws.String("pending = :phase"),
 		UpdateExpression:          &update,
+		ExpressionAttributeNames:  names,
 		ExpressionAttributeValues: values,
 	})
 	_, err = conditional(err)

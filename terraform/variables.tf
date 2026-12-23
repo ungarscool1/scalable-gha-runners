@@ -19,6 +19,12 @@ variable "lambda_image_uri" {
   }
 }
 
+variable "lambda_reserved_concurrency" {
+  type        = number
+  default     = 20
+  description = "Reserved concurrency for the controller. Use -1 to share the account's unreserved concurrency."
+}
+
 variable "runner_bundle_directory" {
   type        = string
   default     = "../build/microvms"
@@ -61,7 +67,8 @@ variable "profiles" {
 variable "routes" {
   type = map(object({
     provider        = string
-    repositories    = map(number)
+    repositories    = optional(map(number), {})
+    owners          = optional(set(string), [])
     installation_id = optional(number, 0)
     runner_group_id = optional(number, 1)
     instance_url    = optional(string, "")
@@ -72,7 +79,9 @@ variable "routes" {
   validation {
     condition = length(var.routes) > 0 && alltrue([
       for name, r in var.routes : can(regex("^[a-z0-9][a-z0-9-]{0,39}$", name)) &&
-      length(r.repositories) > 0 && alltrue([
+      length(r.repositories) + length(r.owners) > 0 &&
+      alltrue([for owner in r.owners : can(regex("^[a-z0-9][a-z0-9-]{0,38}$", owner))]) &&
+      (r.provider == "github" || length(r.owners) == 0) && alltrue([
         for repo, id in r.repositories : id > 0 && can(regex("^[a-z0-9_.-]+/[a-z0-9_.-]+$", repo))
       ]) &&
       length(r.profiles) > 0 &&
@@ -80,6 +89,6 @@ variable "routes" {
         r.provider == "gitea" && length(r.repositories) == 1 && can(regex("^https://[A-Za-z0-9][A-Za-z0-9.:-]*(/[^?#]*)?$", r.instance_url))
       )
     ])
-    error_message = "Use lowercase owner/repository keys. Provide an installation and runner group for GitHub or a single repository and HTTPS instance URL for Gitea."
+    error_message = "Use lowercase owner/repository keys or owners (GitHub only). Provide an installation and runner group for GitHub or a single repository and HTTPS instance URL for Gitea."
   }
 }

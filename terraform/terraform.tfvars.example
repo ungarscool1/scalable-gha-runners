@@ -17,6 +17,15 @@ routes = {
     secret_arn      = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:github-demo-example"
     profiles        = ["microvm-docker-github"]
   }
+  # Seconde GitHub App (par exemple une organisation) : une route par App,
+  # avec son propre secret, son installation et son URL de webhook.
+  github-org = {
+    provider        = "github"
+    owners          = ["my-org"] # tous les dépôts du compte, sans lister leurs IDs
+    installation_id = 34567890
+    secret_arn      = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:github-org-example"
+    profiles        = ["microvm-docker-github"]
+  }
   gitea-demo = {
     provider     = "gitea"
     repositories = { "example/demo" = 123 }

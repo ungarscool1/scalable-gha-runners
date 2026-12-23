@@ -45,7 +45,7 @@ func (a *app) bootstrap(ctx context.Context, req events.LambdaFunctionURLRequest
 		return failed("read launch request", err)
 	}
 	r, allowed := a.Routes[j.Route]
-	if !allowed || r.Provider != j.Profile.Provider || r.Repositories[j.Repository] != j.RepoID || j.Claimed || j.LaunchBy <= time.Now().Unix() || !hmac.Equal([]byte(j.Ticket), []byte(input.Value)) {
+	if !allowed || r.Provider != j.Profile.Provider || !r.allows(j.Repository, j.RepoID) || j.Claimed || j.LaunchBy <= time.Now().Unix() || !hmac.Equal([]byte(j.Ticket), []byte(input.Value)) {
 		return response(403)
 	}
 	secret, err := a.readSecret(ctx, r.SecretARN)

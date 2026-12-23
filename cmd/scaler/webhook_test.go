@@ -108,3 +108,23 @@ func TestWorkflowWebhook(t *testing.T) {
 		})
 	}
 }
+
+func TestRouteAllows(t *testing.T) {
+	r := route{Repositories: map[string]int64{"me/pinned": 1}, Owners: []string{"my-org"}}
+	for _, test := range []struct {
+		repo string
+		id   int64
+		want bool
+	}{
+		{"me/pinned", 1, true},
+		{"me/pinned", 2, false},
+		{"my-org/anything", 7, true},
+		{"my-org/anything", 0, false},
+		{"other/repo", 7, false},
+		{"my-org-evil/repo", 7, false},
+	} {
+		if got := r.allows(test.repo, test.id); got != test.want {
+			t.Errorf("allows(%q, %d) = %v", test.repo, test.id, got)
+		}
+	}
+}

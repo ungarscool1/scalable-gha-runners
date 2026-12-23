@@ -77,7 +77,7 @@ func (a *app) webhook(ctx context.Context, name string, req events.LambdaFunctio
 		return response(400)
 	}
 	repository := strings.ToLower(workflow.Repository.FullName)
-	if workflow.Repository.ID <= 0 || r.Repositories[repository] != workflow.Repository.ID {
+	if !r.allows(repository, workflow.Repository.ID) {
 		return response(204)
 	}
 	if r.Provider == "github" && workflow.Installation.ID != r.InstallationID {
