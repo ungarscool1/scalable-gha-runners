@@ -54,13 +54,6 @@ for name in $(compgen -e | grep -E '^(AWS_|_AWS_|LAMBDA_|_LAMBDA_|_HANDLER$|_X_A
     unset "$name"
 done
 
-# The root disk is only 7.8 GiB and the image uses 3 GiB of it, while the VM
-# has plenty of memory. Keep the workspace and the tool caches in memory so
-# that large checkouts, Go builds and Terraform providers do not fill the disk.
-mkdir -p /home/runner/_work /home/runner/.cache
-mount -t tmpfs -o size=5g,mode=0755 tmpfs /home/runner/_work
-mount -t tmpfs -o size=1g,mode=0755 tmpfs /home/runner/.cache
-
 config="$(cat)"
 export HOME=/home/runner
 # The runtime forbids privilege escalation, so jobs that need root (apt-get,
