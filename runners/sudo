@@ -1,0 +1,20 @@
+#!/bin/sh
+# The MicroVM runtime sets "no new privileges", so the setuid sudo cannot work.
+# The runner already runs as root inside the single-use VM; this shim keeps
+# `sudo ...` in workflows working by running the command directly.
+user=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -n|-S|-E|-H|-b|-k|-K|-v|--non-interactive|--preserve-env|--set-home) shift ;;
+        -u) user="$2"; shift 2 ;;
+        --user=*) user="${1#--user=}"; shift ;;
+        -i|-s) shift; [ $# -eq 0 ] && exec "${SHELL:-/bin/bash}"; exec "${SHELL:-/bin/bash}" -c "$*" ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *=*) export "$1"; shift ;;
+        *) break ;;
+    esac
+done
+if [ $# -eq 0 ]; then exit 0; fi
+if [ -n "$user" ] && [ "$user" != root ]; then exec gosu "$user" "$@"; fi
+exec "$@"

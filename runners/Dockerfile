@@ -31,7 +31,7 @@ RUN case "${TARGETARCH}" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) exit 1 ;;
 ARG GO_VERSION=1.26.2
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      apt-transport-https gpg gnupg2 sudo tar gzip \
+      apt-transport-https gpg gnupg2 tar gzip \
       cmake make gcc g++ pkg-config python3.12-venv python3.12-dev python3-pip \
       yq postgresql-client mysql-client \
       acl aria2 autoconf automake binutils bison brotli bzip2 coreutils dbus dnsutils dpkg dpkg-dev \
@@ -64,10 +64,8 @@ RUN case "${TARGETARCH}" in \
     && apt-get update && apt-get install -y --no-install-recommends helm \
     && rm -rf /var/lib/apt/lists/* \
     && corepack enable pnpm yarn \
-    && echo "runner ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/runner \
-    && chmod 0440 /etc/sudoers.d/runner
 
-COPY entrypoint.sh job-started.sh /usr/local/bin/
+COPY entrypoint.sh job-started.sh sudo /usr/local/bin/
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 

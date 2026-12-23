@@ -56,6 +56,9 @@ done
 
 config="$(cat)"
 export HOME=/home/runner
+# The runtime forbids privilege escalation, so jobs that need root (apt-get,
+# dpkg, sudo) can only work if the runner itself is root.
+export RUNNER_ALLOW_RUNASROOT=1
 cd "$HOME"
 
 case "${RUNNER_PROVIDER:?}" in
@@ -63,7 +66,7 @@ case "${RUNNER_PROVIDER:?}" in
         jit="$(jq -er '.jit_config' <<< "$config")"
         unset config
         export ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh
-        gosu runner ./run.sh --jitconfig "$jit" &
+        ./run.sh --jitconfig "$jit" &
         runner_pid=$!
         unset jit
         ;;
@@ -73,10 +76,10 @@ case "${RUNNER_PROVIDER:?}" in
         name="$(jq -er '.name' <<< "$config")"
         labels="$(jq -er '.labels | map(. + ":host") | join(",")' <<< "$config")"
         unset config
-        gosu runner gitea-runner register --no-interactive --ephemeral \
+        gitea-runner register --no-interactive --ephemeral \
             --instance "$instance" --token-file /dev/stdin --name "$name" --labels "$labels" <<< "$token"
         unset token
-        gosu runner gitea-runner daemon &
+        gitea-runner daemon &
         runner_pid=$!
         ;;
     *)
