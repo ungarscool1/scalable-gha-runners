@@ -2,12 +2,23 @@
 set -euo pipefail
 umask 077
 
-docker_args=(--host=unix:///var/run/docker.sock --group=docker --storage-driver="${DOCKER_STORAGE_DRIVER:-vfs}")
-if [[ -n "${DOCKER_DNS:-}" ]]; then
-    docker_args+=(--dns "$DOCKER_DNS")
-fi
-dockerd "${docker_args[@]}" > /tmp/dockerd.log 2>&1 &
-docker_pid=$!
+docker_driver="${DOCKER_STORAGE_DRIVER:-vfs}"
+docker_pid=
+start_docker() {
+    local args=(--host=unix:///var/run/docker.sock --group=docker --storage-driver="$1")
+    if [[ -n "${DOCKER_DNS:-}" ]]; then
+        args+=(--dns "$DOCKER_DNS")
+    fi
+    dockerd "${args[@]}" > /tmp/dockerd.log 2>&1 &
+    docker_pid=$!
+    local attempt
+    for ((attempt=0; attempt<45; attempt++)); do
+        if docker info >/dev/null 2>&1; then return 0; fi
+        if ! kill -0 "$docker_pid" 2>/dev/null; then break; fi
+        sleep 1
+    done
+    return 1
+}
 runner_pid=
 idle_pid=
 cleanup() {
@@ -16,21 +27,24 @@ cleanup() {
         kill -TERM "$runner_pid" 2>/dev/null || true
         wait "$runner_pid" 2>/dev/null || true
     fi
-    kill -TERM "$docker_pid" 2>/dev/null || true
-    wait "$docker_pid" 2>/dev/null || true
+    if [[ -n "$docker_pid" ]]; then kill -TERM "$docker_pid" 2>/dev/null || true; fi
+    if [[ -n "$docker_pid" ]]; then wait "$docker_pid" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
-for ((attempt=0; attempt<45; attempt++)); do
-    if docker info >/dev/null 2>&1; then break; fi
-    if ! kill -0 "$docker_pid" 2>/dev/null; then break; fi
-    sleep 1
-done
-if ! docker info >/dev/null 2>&1; then
+if ! start_docker "$docker_driver"; then
     cat /tmp/dockerd.log >&2
-    exit 1
+    kill -TERM "$docker_pid" 2>/dev/null || true
+    wait "$docker_pid" 2>/dev/null || true
+    if [[ "$docker_driver" == vfs ]]; then exit 1; fi
+    echo "Docker storage driver $docker_driver failed, falling back to vfs" >&2
+    rm -rf /var/lib/docker
+    if ! start_docker vfs; then
+        cat /tmp/dockerd.log >&2
+        exit 1
+    fi
 fi
 
 config="$(cat)"
