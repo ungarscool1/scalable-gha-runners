@@ -41,6 +41,10 @@ type workflowEvent struct {
 		ID      int64    `json:"id"`
 		Attempt int64    `json:"run_attempt"`
 		Labels  []string `json:"labels"`
+
+		RunID      int64  `json:"run_id"`
+		RunnerName string `json:"runner_name"`
+		Conclusion string `json:"conclusion"`
 	} `json:"workflow_job"`
 }
 
@@ -85,6 +89,9 @@ func (a *app) webhook(ctx context.Context, name string, req events.LambdaFunctio
 	}
 	if r.Provider == "github" && workflow.Installation.ID != r.InstallationID {
 		return response(204)
+	}
+	if a.ec2 != nil && workflow.Action == "completed" {
+		return a.jobCompleted(ctx, name, workflow)
 	}
 	if workflow.Action != "queued" || workflow.Job.ID <= 0 {
 		return response(204)

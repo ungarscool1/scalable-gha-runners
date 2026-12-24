@@ -34,6 +34,9 @@ func (a *app) launch(ctx context.Context, j job) error {
 		log.Printf("launch window expired for %s (%s), the forge job stays queued", j.ID, j.Repository)
 		return nil
 	}
+	if a.ec2 != nil {
+		return a.wakeEC2(ctx)
+	}
 	acquired, err := a.jobs.lease(ctx, j, now)
 	if err != nil || !acquired {
 		return err
@@ -182,7 +185,7 @@ func (a *app) retryWork(ctx context.Context) error {
 		}
 		log.Printf("released the slot of %s in profile %s after its maximum duration", j.ID, j.Slot)
 	}
-	for _, phase := range []string{pendingStop, pendingLaunch} {
+	for _, phase := range []string{pendingStop, pendingRerun, pendingLaunch} {
 		jobs, err := a.jobs.due(ctx, phase, time.Now().Unix())
 		if err != nil {
 			return err
@@ -193,8 +196,11 @@ func (a *app) retryWork(ctx context.Context) error {
 			}
 			attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
 			fn := a.launch
-			if phase == pendingStop {
+			switch phase {
+			case pendingStop:
 				fn = a.stop
+			case pendingRerun:
+				fn = a.rerun
 			}
 			err := fn(attempt, j)
 			cancel()

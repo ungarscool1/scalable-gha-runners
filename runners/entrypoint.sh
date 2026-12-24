@@ -2,6 +2,15 @@
 set -euo pipefail
 umask 077
 
+# As the main process of a container (EC2), leave the root of the cgroup tree:
+# Docker cannot limit the resources of job containers while it holds a process.
+# In a MicroVM the supervisor is the main process and this is not needed.
+if [[ $$ -eq 1 && -w /sys/fs/cgroup/cgroup.subtree_control ]]; then
+    mkdir -p /sys/fs/cgroup/init
+    echo $$ > /sys/fs/cgroup/init/cgroup.procs
+    sed 's/^/+/; s/ / +/g' /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
+fi
+
 docker_driver="${DOCKER_STORAGE_DRIVER:-vfs}"
 docker_pid=
 start_docker() {

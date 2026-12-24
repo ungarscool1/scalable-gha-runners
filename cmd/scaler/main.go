@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -57,6 +58,7 @@ type profile struct {
 	LogGroup         string   `json:"log_group"`
 	ExecutionRole    string   `json:"execution_role"`
 	MaximumSeconds   int32    `json:"maximum_seconds"`
+	Image            string   `json:"image"` // runner image of the EC2 backend
 }
 
 type configuration struct {
@@ -68,6 +70,7 @@ type app struct {
 	configuration
 	jobs     jobStore
 	microvms microvmClient
+	ec2      *ec2Pool // nil when jobs run in MicroVMs
 	secrets  secretReader
 	http     *http.Client
 
@@ -112,6 +115,13 @@ func main() {
 			},
 		},
 	}
+	if group := os.Getenv("EC2_RUNNER_GROUP"); group != "" {
+		server.ec2 = &ec2Pool{group: group, client: autoscaling.NewFromConfig(cfg)}
+		if os.Getenv("EC2_RUNNER_WORKER") == "true" {
+			lambda.Start(server.handleEC2Worker)
+			return
+		}
+	}
 	lambda.Start(server.handle)
 }
 
@@ -119,6 +129,9 @@ func (a *app) handle(ctx context.Context, payload json.RawMessage) (events.Lambd
 	var event struct {
 		Source     string `json:"source"`
 		DetailType string `json:"detail-type"`
+		Detail     struct {
+			InstanceID string `json:"instance-id"`
+		} `json:"detail"`
 		events.LambdaFunctionURLRequest
 	}
 	if err := json.Unmarshal(payload, &event); err != nil {
@@ -126,6 +139,9 @@ func (a *app) handle(ctx context.Context, payload json.RawMessage) (events.Lambd
 	}
 	if event.Source == "aws.events" && event.DetailType == "Scheduled Event" && event.RequestContext.HTTP.Method == "" {
 		return response(204), a.retryWork(ctx)
+	}
+	if event.Source == "aws.ec2" && event.DetailType == "EC2 Spot Instance Interruption Warning" && event.RequestContext.HTTP.Method == "" {
+		return response(204), a.jobs.recordInterruption(ctx, event.Detail.InstanceID, time.Now().Unix())
 	}
 	if event.RequestContext.HTTP.Method != http.MethodPost {
 		return response(405), nil
