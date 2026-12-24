@@ -9,16 +9,6 @@ variable "name" {
   }
 }
 
-variable "lambda_image_uri" {
-  type        = string
-  description = "Digest-pinned controller OCI image in ECR, in the same AWS Region."
-
-  validation {
-    condition     = can(regex("^[^/]+/.+@sha256:[a-f0-9]{64}$", var.lambda_image_uri))
-    error_message = "Use an ECR image URI with a SHA-256 digest."
-  }
-}
-
 variable "runner_images" {
   type        = map(string)
   description = "Runner image of each runs-on label. The registry must allow anonymous pulls."
