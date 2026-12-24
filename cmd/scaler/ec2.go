@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -33,8 +36,6 @@ type autoScalingClient interface {
 const (
 	ec2Next  = "next"  // ask for a job
 	ec2Drain = "drain" // ask for a job, or terminate the instance if there is none
-
-	wakeEvery = 15 // seconds between two wake-ups, whatever the number of webhooks
 )
 
 type ec2Request struct {
@@ -51,14 +52,10 @@ type ec2Response struct {
 
 var ec2ID = regexp.MustCompile(`^i-[0-9a-f]{17}$`)
 
-// wakeEC2 starts the instance if it is not running. The scheduled retry calls
-// it again while requests are pending, which recovers a failed wake-up.
+// wakeEC2 starts the instance if it is not running. The pull calls it every
+// minute while jobs are queued, which recovers a failed wake-up.
 func (a *app) wakeEC2(ctx context.Context) error {
-	due, err := a.jobs.claimSweep(ctx, "wake-ec2", time.Now().Unix(), wakeEvery)
-	if err != nil || !due {
-		return err
-	}
-	_, err = a.ec2.client.SetDesiredCapacity(ctx, &autoscaling.SetDesiredCapacityInput{
+	_, err := a.ec2.client.SetDesiredCapacity(ctx, &autoscaling.SetDesiredCapacityInput{
 		AutoScalingGroupName: &a.ec2.group,
 		DesiredCapacity:      aws.Int32(1),
 	})
@@ -66,7 +63,7 @@ func (a *app) wakeEC2(ctx context.Context) error {
 }
 
 // handleEC2Worker serves the instance. Only its instance profile may invoke
-// this function; the public webhook function never dispatches these requests.
+// this function.
 func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Response, error) {
 	if !ec2ID.MatchString(request.InstanceID) || (request.Action != ec2Next && request.Action != ec2Drain) {
 		return ec2Response{}, fmt.Errorf("invalid EC2 runner request")
@@ -146,7 +143,7 @@ func (a *app) nextEC2Job(ctx context.Context) (job, bool, error) {
 			continue
 		}
 		status := "gone"
-		if r, ok := a.Routes[j.Route]; ok && now < j.LaunchBy {
+		if r, ok := a.Routes[j.Route]; ok {
 			if status, err = a.githubJobStatus(ctx, r, j); err != nil {
 				failures = errors.Join(failures, err)
 				continue
@@ -162,4 +159,15 @@ func (a *app) nextEC2Job(ctx context.Context) (job, bool, error) {
 		}
 	}
 	return job{}, false, failures
+}
+
+func digest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func randomSuffix() string {
+	bytes := make([]byte, 6)
+	rand.Read(bytes)
+	return hex.EncodeToString(bytes)
 }

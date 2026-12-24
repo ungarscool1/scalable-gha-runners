@@ -10,7 +10,8 @@ runs-on: lcp-ubuntu-latest # registry.example.com/library/github-runner:ubuntu-l
 
 ```mermaid
 flowchart LR
-    GitHub -->|webhook workflow_job| Scaler["Lambda scaler"]
+    EventBridge -->|chaque minute| Scaler["Lambda scaler"]
+    Scaler -->|jobs en file ?| GitHub
     Scaler <--> DynamoDB["DynamoDB (file des jobs)"]
     Scaler -->|0 → 1| ASG["Auto Scaling group"]
     ASG --> EC2["Instance Spot"]
@@ -19,14 +20,16 @@ flowchart LR
     EC2 -->|un conteneur par job| Image["Image du label"]
 ```
 
-1. Le webhook enregistre le job dans DynamoDB et passe l’Auto Scaling group à 1.
+1. Chaque minute, EventBridge appelle la Lambda scaler. Elle lit les jobs en file sur GitHub, les enregistre dans DynamoDB et passe l’Auto Scaling group à 1.
 2. L’instance demande un job à la Lambda worker, que seul son rôle IAM peut appeler. Elle reçoit l’image et une configuration JIT GitHub.
 3. Elle lance un conteneur neuf, avec son propre daemon Docker. Conteneurs, réseaux et fichiers disparaissent avec le job.
 4. Après `idle_seconds` sans job (10 minutes par défaut), elle est supprimée. Seuls restent alors les coûts des Lambdas, de DynamoDB et des secrets.
 
-**Un seul job tourne à la fois.** Tous les labels partagent le même Auto Scaling group, limité à une instance : les autres jobs attendent leur tour, six heures au plus. Les images sont en ARM64 sur EC2, un workflow qui dépend de binaires x64 doit être adapté.
+**Un seul job tourne à la fois.** Tous les labels partagent le même Auto Scaling group, limité à une instance : les autres jobs attendent leur tour. Les images sont en ARM64 sur EC2, un workflow qui dépend de binaires x64 doit être adapté.
 
-Chaque minute, EventBridge rappelle la Lambda scaler. Elle réveille l’instance si un job attend encore, redemande à GitHub les webhooks perdus (toutes les deux minutes) et ajoute les jobs que GitHub affiche en file sans demande enregistrée (toutes les trois minutes).
+Il n’y a ni webhook ni URL publique. Un job attend donc jusqu’à une minute avant d’être vu, y compris quand il dépend d’un job qui vient de finir. Une lecture ratée est rattrapée à la minute suivante.
+
+Chaque lecture fait deux appels à GitHub par dépôt, plus un par run actif. Elle s’arrête à 40 dépôts et 60 runs actifs par route : les runs au-delà attendent que d’autres se terminent. La limite de GitHub est d’au moins 5 000 appels par heure et par installation.
 
 ### Spot
 
@@ -52,10 +55,9 @@ Secrets requis : `DOCKER_REGISTRY_REGISTRY`, `DOCKER_REGISTRY_REPOSITORY`, `DOCK
 ## Configurer la GitHub App
 
 - Permissions de dépôt : **Actions: Read and write** et **Administration: Read and write**.
-- Événement : **Workflow job**.
-- URL du webhook : celle de la route, donnée par Terraform.
+- Webhook : inutile, décocher **Active**.
 
-Le secret Secrets Manager contient, en JSON, `webhook_secret`, `app_id` (numérique) et `private_key_pem`.
+Le secret Secrets Manager contient, en JSON, `app_id` (numérique) et `private_key_pem`.
 
 Déclarer une route par App dans `routes`, avec l’ID d’installation et `owners` (tous les dépôts d’un compte) ou `repositories` (nom en minuscules et ID). `default_label` sert aussi les jobs qui ne nomment aucun label de `runner_images`, comme un simple `runs-on: self-hosted`.
 
@@ -78,7 +80,6 @@ cp terraform/ec2/terraform.tfvars.example terraform/ec2/terraform.tfvars
 terraform -chdir=terraform/ec2 init
 terraform -chdir=terraform/ec2 plan -out=scaler.tfplan
 terraform -chdir=terraform/ec2 apply scaler.tfplan
-terraform -chdir=terraform/ec2 output webhook_urls
 ```
 
 Pour ajouter un label, ajouter une ligne à `runner_images` puis appliquer Terraform.

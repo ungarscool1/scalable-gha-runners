@@ -19,7 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 )
 
-// A route is one GitHub App installation, with its own webhook path.
+// A route is one GitHub App installation.
 type route struct {
 	Repositories   map[string]int64 `json:"repositories"`
 	Owners         []string         `json:"owners"`
@@ -43,13 +43,6 @@ func (r route) allows(repository string, id int64) bool {
 	return slices.Contains(r.Owners, owner)
 }
 
-// A profile is one runs-on label and the runner image it selects.
-type profile struct {
-	Name   string   `json:"-"`
-	Labels []string `json:"labels"`
-	Image  string   `json:"image"`
-}
-
 type configuration struct {
 	Routes   map[string]route   `json:"routes"`
 	Profiles map[string]profile `json:"profiles"`
@@ -65,8 +58,6 @@ type app struct {
 	// jobStatus overrides the GitHub lookup in tests.
 	jobStatus func(context.Context, route, job) (string, error)
 	tokens    tokenCache
-	// queuedJobs overrides the GitHub listing of queued jobs in tests.
-	queuedJobs func(context.Context, route) ([]queuedJob, error)
 }
 
 type secretReader interface {
@@ -101,44 +92,33 @@ func main() {
 	lambda.Start(server.handle)
 }
 
-func (a *app) handle(ctx context.Context, payload json.RawMessage) (events.LambdaFunctionURLResponse, error) {
-	var event struct {
-		Source     string `json:"source"`
-		DetailType string `json:"detail-type"`
-		Detail     struct {
+// handle serves the two EventBridge rules: the pull of every minute and the
+// notice that AWS reclaims a Spot instance.
+func (a *app) handle(ctx context.Context, event events.CloudWatchEvent) error {
+	switch event.DetailType {
+	case "Scheduled Event":
+		// No error is returned: the next minute is the retry.
+		if err := a.pull(ctx); err != nil {
+			log.Printf("pull: %v", err)
+		}
+		if err := a.runReruns(ctx); err != nil {
+			log.Printf("re-runs: %v", err)
+		}
+		return nil
+	case "EC2 Spot Instance Interruption Warning":
+		var detail struct {
 			InstanceID string `json:"instance-id"`
-		} `json:"detail"`
-		events.LambdaFunctionURLRequest
+		}
+		if err := json.Unmarshal(event.Detail, &detail); err != nil {
+			return err
+		}
+		if err := a.jobs.recordInterruption(ctx, detail.InstanceID, time.Now().Unix()); err != nil {
+			return err
+		}
+		// The job is still running, so this pull can find it.
+		return a.pull(ctx)
 	}
-	if err := json.Unmarshal(payload, &event); err != nil {
-		return response(400), nil
-	}
-	if event.Source == "aws.events" && event.DetailType == "Scheduled Event" && event.RequestContext.HTTP.Method == "" {
-		return response(204), a.retryWork(ctx)
-	}
-	if event.Source == "aws.ec2" && event.DetailType == "EC2 Spot Instance Interruption Warning" && event.RequestContext.HTTP.Method == "" {
-		return response(204), a.jobs.recordInterruption(ctx, event.Detail.InstanceID, time.Now().Unix())
-	}
-	if event.RequestContext.HTTP.Method != http.MethodPost {
-		return response(405), nil
-	}
-	name, found := strings.CutPrefix(event.RawPath, "/webhooks/")
-	if !found {
-		return response(404), nil
-	}
-	return a.webhook(ctx, name, event.LambdaFunctionURLRequest), nil
-}
-
-func response(status int) events.LambdaFunctionURLResponse {
-	return events.LambdaFunctionURLResponse{
-		StatusCode: status,
-		Headers:    map[string]string{"cache-control": "no-store"},
-	}
-}
-
-func failed(operation string, err error) events.LambdaFunctionURLResponse {
-	log.Printf("%s: %v", operation, err)
-	return response(503)
+	return fmt.Errorf("unexpected event %q", event.DetailType)
 }
 
 func (a *app) readSecret(ctx context.Context, arn string) (credentials, error) {
@@ -147,7 +127,7 @@ func (a *app) readSecret(ctx context.Context, arn string) (credentials, error) {
 		return credentials{}, fmt.Errorf("read route secret: %w", err)
 	}
 	var secret credentials
-	if out.SecretString == nil || json.Unmarshal([]byte(*out.SecretString), &secret) != nil || secret.WebhookSecret == "" {
+	if out.SecretString == nil || json.Unmarshal([]byte(*out.SecretString), &secret) != nil {
 		return credentials{}, fmt.Errorf("invalid route secret")
 	}
 	return secret, nil
