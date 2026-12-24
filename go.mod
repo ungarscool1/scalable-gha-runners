@@ -7,6 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.51.2
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
 	github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue v1.21.33
+	github.com/aws/aws-sdk-go-v2/service/autoscaling v1.84.3
 	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.3
 	github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.15.3
 	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.53.3

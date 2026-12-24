@@ -1,0 +1,19 @@
+lambda_image_uri = "123456789012.dkr.ecr.us-east-1.amazonaws.com/scalable-actions@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+vpc_id            = "vpc-0123456789abcdef0"
+public_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0fedcba9876543210"]
+
+# Une entrée par label runs-on.
+runner_images = {
+  "lcp-ubuntu-latest" = "registry.example.com/library/github-runner:ubuntu-latest"
+  "lcp-ubuntu-24.04"  = "registry.example.com/library/github-runner:ubuntu-24.04"
+}
+
+routes = {
+  github-org = {
+    owners          = ["my-org"]
+    installation_id = 34567890
+    secret_arn      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:github-org-example"
+    default_label   = "lcp-ubuntu-latest" # sert aussi runs-on: self-hosted
+  }
+}

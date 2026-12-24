@@ -1,0 +1,15 @@
+[Unit]
+Description=GitHub Actions runner loop
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/default/gha-ec2-runner
+ExecStart=/usr/local/sbin/gha-ec2-runner
+Restart=on-failure
+RestartSec=15
+RuntimeDirectory=gha-ec2-runner
+RuntimeDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

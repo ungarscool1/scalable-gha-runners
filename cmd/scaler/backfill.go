@@ -128,7 +128,7 @@ func (a *app) listQueued(ctx context.Context, r route) ([]queuedJob, error) {
 	if a.queuedJobs != nil {
 		return a.queuedJobs(ctx, r)
 	}
-	token, err := a.actionsToken(ctx, r)
+	token, err := a.actionsToken(ctx, r, "read")
 	if err != nil {
 		return nil, err
 	}

@@ -29,6 +29,8 @@ type job struct {
 	Expires     int64   `dynamodbav:"expires_at"`
 	Claimed     bool    `dynamodbav:"claimed,omitempty"`
 	JobID       int64   `dynamodbav:"job_id,omitempty"`
+	RunID       int64   `dynamodbav:"run_id,omitempty"`
+	Attempt     int64   `dynamodbav:"attempt,omitempty"`
 	Slot        string  `dynamodbav:"slot,omitempty"`
 	SlotUntil   int64   `dynamodbav:"slot_until,omitempty"`
 	LaunchedAt  int64   `dynamodbav:"launched_at,omitempty"`
@@ -50,6 +52,7 @@ type jobStore interface {
 	runnerCapacity(context.Context, string, int64) (int, error)
 	rememberCallback(context.Context, string) error
 	callback(context.Context) (string, error)
+	recordInterruption(context.Context, string, int64) error
 }
 
 type dynamoStore struct {
@@ -366,6 +369,17 @@ func (s dynamoStore) runnerCapacity(ctx context.Context, route string, now int64
 			return count, nil
 		}
 	}
+}
+
+// recordInterruption remembers for a day that AWS reclaims a Spot instance.
+func (s dynamoStore) recordInterruption(ctx context.Context, instanceID string, now int64) error {
+	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 &s.table,
+		Key:                       jobKey(interruptionKey(instanceID)),
+		UpdateExpression:          aws.String("SET expires_at = :expires"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":expires": number(now + 24*3600)},
+	})
+	return err
 }
 
 // The scheduled run has no HTTP request, so the webhook leaves its own

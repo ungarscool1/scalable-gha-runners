@@ -143,7 +143,7 @@ func (a *app) githubJobStatus(ctx context.Context, r route, j job) (string, erro
 	if a.jobStatus != nil {
 		return a.jobStatus(ctx, r, j)
 	}
-	token, err := a.actionsToken(ctx, r)
+	token, err := a.actionsToken(ctx, r, "read")
 	if err != nil {
 		return "", err
 	}
@@ -164,10 +164,11 @@ func (a *app) githubJobStatus(ctx context.Context, r route, j job) (string, erro
 	return result.Status, err
 }
 
-func (a *app) actionsToken(ctx context.Context, r route) (string, error) {
+func (a *app) actionsToken(ctx context.Context, r route, access string) (string, error) {
+	key := r.SecretARN + "#" + access
 	a.tokens.mu.Lock()
 	defer a.tokens.mu.Unlock()
-	if cached, ok := a.tokens.entries[r.SecretARN]; ok && time.Until(cached.expires) > 5*time.Minute {
+	if cached, ok := a.tokens.entries[key]; ok && time.Until(cached.expires) > 5*time.Minute {
 		return cached.value, nil
 	}
 	secret, err := a.readSecret(ctx, r.SecretARN)
@@ -183,7 +184,7 @@ func (a *app) actionsToken(ctx context.Context, r route) (string, error) {
 	}
 	request := struct {
 		Permissions map[string]string `json:"permissions"`
-	}{map[string]string{"actions": "read"}}
+	}{map[string]string{"actions": access}}
 	path := fmt.Sprintf("/app/installations/%d/access_tokens", r.InstallationID)
 	if err := a.githubPost(ctx, appToken, path, request, &installation); err != nil {
 		return "", err
@@ -194,6 +195,6 @@ func (a *app) actionsToken(ctx context.Context, r route) (string, error) {
 	if a.tokens.entries == nil {
 		a.tokens.entries = map[string]cachedToken{}
 	}
-	a.tokens.entries[r.SecretARN] = cachedToken{installation.Token, time.Now().Add(55 * time.Minute)}
+	a.tokens.entries[key] = cachedToken{installation.Token, time.Now().Add(55 * time.Minute)}
 	return installation.Token, nil
 }

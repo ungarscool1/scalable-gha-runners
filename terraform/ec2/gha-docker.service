@@ -1,0 +1,19 @@
+# User unit: only a user's systemd instance can delegate cgroups to a rootless
+# daemon, and the Docker daemon of each job needs them.
+[Unit]
+Description=Rootless Docker for GitHub Actions jobs
+ConditionUser=gha-docker
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
+ExecStart=/usr/share/docker.io/contrib/dockerd-rootless.sh
+Restart=always
+RestartSec=2
+Delegate=yes
+KillMode=mixed
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=default.target
