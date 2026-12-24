@@ -1,4 +1,5 @@
 /build/
+/scaler
 .terraform/
 *.tfstate
 *.tfstate.*
