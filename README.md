@@ -46,9 +46,12 @@ Le daemon Docker de l’instance est rootless : un job est root dans son contene
 
 ## Images
 
-[La CI](.github/workflows/publish-github-runner.yml) construit [`runners/Dockerfile`](runners/Dockerfile) pour amd64 et arm64 à chaque changement de `runners/` sur `main`, puis publie `ubuntu-24.04` et `ubuntu-latest`. L’instance vérifie le tag avant chaque job : une image publiée sert dès le job suivant.
+[La CI](.github/workflows/publish-github-runner.yml) construit [`runners/Dockerfile`](runners/Dockerfile) pour amd64 et arm64 à chaque changement de `runners/` sur `main`, puis publie :
 
-Pour passer à Ubuntu 26.04, changer `UBUNTU_VERSION` dans le Dockerfile : le tag devient `ubuntu-26.04` et `ubuntu-latest` suit. L’ancien tag reste disponible mais n’est plus mis à jour.
+- `ubuntu-24.04` ;
+- `ubuntu-26.04` et `ubuntu-latest`, qui sont la même image.
+
+L’instance vérifie le tag avant chaque job : une image publiée sert dès le job suivant. Les outils installés sont les mêmes, mais les versions des paquets Ubuntu diffèrent.
 
 Secrets requis : `DOCKER_REGISTRY_REGISTRY`, `DOCKER_REGISTRY_REPOSITORY`, `DOCKER_REGISTRY_USERNAME` et `DOCKER_REGISTRY_PASSWORD`. Le registre doit autoriser le `pull` anonyme.
 

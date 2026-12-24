@@ -4,6 +4,7 @@ public_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0fedcba9876543210"]
 # Une entrée par label runs-on.
 runner_images = {
   "lcp-ubuntu-latest" = "registry.example.com/library/github-runner:ubuntu-latest"
+  "lcp-ubuntu-26.04"  = "registry.example.com/library/github-runner:ubuntu-26.04"
   "lcp-ubuntu-24.04"  = "registry.example.com/library/github-runner:ubuntu-24.04"
 }
 

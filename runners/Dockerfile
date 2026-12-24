@@ -1,4 +1,4 @@
-# The CI publishes the image as ubuntu-<UBUNTU_VERSION> and ubuntu-latest.
+# The CI builds this file for Ubuntu 24.04 and 26.04.
 ARG UBUNTU_VERSION=24.04
 FROM ubuntu:${UBUNTU_VERSION}
 ARG NODE_VERSION=24.15.0
@@ -34,10 +34,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       apt-transport-https gpg gnupg2 tar gzip \
       cmake make gcc g++ pkg-config python3-venv python3-dev python3-pip \
       yq postgresql-client mysql-client \
-      acl aria2 autoconf automake binutils bison brotli bzip2 coreutils dbus dnsutils dpkg dpkg-dev \
+      acl aria2 autoconf automake binutils bison brotli bzip2 coreutils dbus bind9-dnsutils dpkg dpkg-dev \
       fakeroot file findutils flex ftp haveged iproute2 iputils-ping \
       libnss3-tools libsqlite3-dev libssl-dev libtool libyaml-dev locales lz4 m4 \
-      net-tools netcat-openbsd p7zip-full parallel patchelf pigz python-is-python3 rpm \
+      net-tools netcat-openbsd 7zip parallel patchelf pigz python-is-python3 rpm \
       rsync shellcheck sqlite3 ssh sshpass swig telnet time \
       tree tzdata wget zsync \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
