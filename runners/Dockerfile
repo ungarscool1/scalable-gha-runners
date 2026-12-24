@@ -1,5 +1,6 @@
-FROM ubuntu:24.04 AS base
-ARG TARGETARCH=arm64
+# The CI publishes the image as ubuntu-<UBUNTU_VERSION> and ubuntu-latest.
+ARG UBUNTU_VERSION=24.04
+FROM ubuntu:${UBUNTU_VERSION} AS base
 ARG NODE_VERSION=24.15.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -7,12 +8,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && install -d -m 0755 /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
     && chmod a+r /etc/apt/keyrings/docker.asc \
-    && echo "deb [arch=${TARGETARCH} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" > /etc/apt/sources.list.d/docker.list \
     && apt-get update && apt-get install -y --no-install-recommends \
       docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
     && rm -rf /var/lib/apt/lists/*
 
-RUN case "${TARGETARCH}" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) exit 1 ;; esac \
+RUN case "$(dpkg --print-architecture)" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) exit 1 ;; esac \
     && archive="node-v${NODE_VERSION}-linux-${arch}.tar.xz" \
     && cd /tmp \
     && curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/${archive}" \
@@ -32,7 +34,7 @@ ARG GO_VERSION=1.26.2
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       apt-transport-https gpg gnupg2 tar gzip \
-      cmake make gcc g++ pkg-config python3.12-venv python3.12-dev python3-pip \
+      cmake make gcc g++ pkg-config python3-venv python3-dev python3-pip \
       yq postgresql-client mysql-client \
       acl aria2 autoconf automake binutils bison brotli bzip2 coreutils dbus dnsutils dpkg dpkg-dev \
       fakeroot file findutils flex ftp haveged iproute2 iputils-ping \
@@ -42,7 +44,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       tree tzdata wget zsync \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-RUN case "${TARGETARCH}" in \
+RUN deb_arch="$(dpkg --print-architecture)" \
+    && case "${deb_arch}" in \
       amd64) aws_arch=x86_64 ;; \
       arm64) aws_arch=aarch64 ;; \
       *) exit 1 ;; \
@@ -51,11 +54,11 @@ RUN case "${TARGETARCH}" in \
     && curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${aws_arch}.zip" -o awscliv2.zip \
     && unzip -q awscliv2.zip && ./aws/install \
     && rm -rf aws awscliv2.zip \
-    && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" | tar -C /usr/local -xz \
+    && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${deb_arch}.tar.gz" | tar -C /usr/local -xz \
     && ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/ \
     && version="$(curl -fsSL https://dl.k8s.io/release/stable.txt)" \
-    && curl -fsSLO "https://dl.k8s.io/release/${version}/bin/linux/${TARGETARCH}/kubectl" \
-    && curl -fsSLO "https://dl.k8s.io/release/${version}/bin/linux/${TARGETARCH}/kubectl.sha256" \
+    && curl -fsSLO "https://dl.k8s.io/release/${version}/bin/linux/${deb_arch}/kubectl" \
+    && curl -fsSLO "https://dl.k8s.io/release/${version}/bin/linux/${deb_arch}/kubectl.sha256" \
     && echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check \
     && install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl \
     && rm -f kubectl kubectl.sha256 \
@@ -70,12 +73,11 @@ WORKDIR /home/runner
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 
 FROM base AS github
-ARG TARGETARCH=arm64
 ARG GITHUB_RUNNER_VERSION=2.339.1
 ARG GITHUB_RUNNER_AMD64_SHA256=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
 ARG GITHUB_RUNNER_ARM64_SHA256=e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0
 
-RUN case "${TARGETARCH}" in \
+RUN case "$(dpkg --print-architecture)" in \
       amd64) arch=x64; checksum="${GITHUB_RUNNER_AMD64_SHA256}" ;; \
       arm64) arch=arm64; checksum="${GITHUB_RUNNER_ARM64_SHA256}" ;; \
       *) exit 1 ;; \
@@ -90,17 +92,17 @@ RUN case "${TARGETARCH}" in \
     && chown -R runner:runner /home/runner
 
 FROM base AS gitea
-ARG TARGETARCH=arm64
 ARG GITEA_RUNNER_VERSION=6.2.1
 ARG GITEA_RUNNER_AMD64_SHA256=33bc8cbfa9ae8f509f82c9a998000d041bb6e6d735dc444955739321957e297a
 ARG GITEA_RUNNER_ARM64_SHA256=fa221a0a64e56acabec12f6c1037509e9b4501f5d2709a4cf5cb882005e4a0ce
 
-RUN case "${TARGETARCH}" in \
+RUN deb_arch="$(dpkg --print-architecture)" \
+    && case "${deb_arch}" in \
       amd64) checksum="${GITEA_RUNNER_AMD64_SHA256}" ;; \
       arm64) checksum="${GITEA_RUNNER_ARM64_SHA256}" ;; \
       *) exit 1 ;; \
     esac \
-    && archive="gitea-runner-${GITEA_RUNNER_VERSION}-linux-${TARGETARCH}.xz" \
+    && archive="gitea-runner-${GITEA_RUNNER_VERSION}-linux-${deb_arch}.xz" \
     && curl -fsSL "https://gitea.com/gitea/runner/releases/download/v${GITEA_RUNNER_VERSION}/${archive}" -o "/tmp/${archive}" \
     && echo "${checksum}  /tmp/${archive}" | sha256sum -c - \
     && xz -dc "/tmp/${archive}" > /usr/local/bin/gitea-runner \
