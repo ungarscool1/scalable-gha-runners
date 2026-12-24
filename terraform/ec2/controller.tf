@@ -108,15 +108,26 @@ resource "aws_iam_role_policy" "controller" {
   })
 }
 
+# The binary comes from the `go build` command of the README. Lambda requires
+# the name bootstrap.
+data "archive_file" "controller" {
+  type             = "zip"
+  source_file      = "${path.module}/../../build/bootstrap"
+  output_path      = "${path.module}/../../build/lambda.zip"
+  output_file_mode = "0755"
+}
+
 resource "aws_lambda_function" "controller" {
-  for_each      = local.controllers
-  function_name = "${var.name}-${each.key}"
-  role          = aws_iam_role.controller[each.key].arn
-  package_type  = "Image"
-  architectures = ["arm64"]
-  image_uri     = var.lambda_image_uri
-  timeout       = 45
-  memory_size   = 256
+  for_each         = local.controllers
+  function_name    = "${var.name}-${each.key}"
+  role             = aws_iam_role.controller[each.key].arn
+  runtime          = "provided.al2023"
+  handler          = "bootstrap"
+  architectures    = ["arm64"]
+  filename         = data.archive_file.controller.output_path
+  source_code_hash = data.archive_file.controller.output_base64sha256
+  timeout          = 45
+  memory_size      = 256
 
   environment {
     variables = {
@@ -179,7 +190,7 @@ resource "aws_lambda_permission" "scaler" {
   for_each      = local.events
   statement_id  = each.key
   action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.controller["scaler"].function_name
+  function_name = aws_lambda_function.controller["scaler"].arn # recreated with the function
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.scaler[each.key].arn
 }

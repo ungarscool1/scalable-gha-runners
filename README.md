@@ -63,26 +63,23 @@ Déclarer une route par App dans `routes`, avec l’ID d’installation et `owne
 
 ## Déployer
 
-Prérequis : Go 1.26+, Terraform 1.6+, Docker avec Buildx, AWS CLI, un dépôt ECR et un secret par route, dans la même région.
+Prérequis : Go 1.26+, Terraform 1.6+, des identifiants AWS et un secret par route, dans la même région.
 
 ```sh
 export AWS_REGION=us-east-1
-export ECR='<account-id>.dkr.ecr.us-east-1.amazonaws.com'
-export IMAGE="$ECR/scalable-actions:v0.1.0"
 
-aws ecr get-login-password | docker login --username AWS --password-stdin "$ECR"
-docker buildx build --platform linux/arm64 --provenance=false --sbom=false --push -t "$IMAGE" .
-aws ecr describe-images --repository-name scalable-actions \
-  --image-ids "imageTag=${IMAGE##*:}" --query 'imageDetails[0].imageDigest' --output text
+# La Lambda : Terraform envoie ce binaire dans un zip.
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
+  -tags lambda.norpc -ldflags="-s -w" -o build/bootstrap ./cmd/scaler
 
 cp terraform/ec2/terraform.tfvars.example terraform/ec2/terraform.tfvars
-# Renseigner l’URI ECR avec @sha256:…, le réseau, les images et les routes.
+# Renseigner le réseau, les images et les routes.
 terraform -chdir=terraform/ec2 init
 terraform -chdir=terraform/ec2 plan -out=scaler.tfplan
 terraform -chdir=terraform/ec2 apply scaler.tfplan
 ```
 
-Pour ajouter un label, ajouter une ligne à `runner_images` puis appliquer Terraform.
+Pour mettre à jour la Lambda, relancer `go build` puis appliquer Terraform. Pour ajouter un label, ajouter une ligne à `runner_images` puis appliquer Terraform.
 
 ## Vérifier
 

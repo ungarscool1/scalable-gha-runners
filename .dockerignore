@@ -1,7 +1,0 @@
-**
-!Dockerfile
-!go.mod
-!go.sum
-!cmd/
-!cmd/scaler/
-!cmd/scaler/*.go
