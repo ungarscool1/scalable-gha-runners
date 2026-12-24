@@ -21,10 +21,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     strategy:
       matrix:
-        include:
-          - { arch: amd64, runner: ubuntu-24.04 }
-          - { arch: arm64, runner: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.runner }}
+        ubuntu: ["24.04", "26.04"]
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,24 +33,24 @@ jobs:
           registry: ${{ secrets.DOCKER_REGISTRY_REGISTRY }}
           username: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
           password: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
-      - run: docker buildx build --provenance=false --push --tag "$IMAGE:build-${{ matrix.arch }}" runners
+      - run: >-
+          docker buildx build --provenance=false --push
+          --build-arg UBUNTU_VERSION=${{ matrix.ubuntu }}
+          --tag "$IMAGE:build-${{ matrix.ubuntu }}-${{ matrix.arch }}" runners
 
-  # The Ubuntu version comes from the Dockerfile, so an upgrade there also
-  # changes the tag.
+  # The tags move only when all builds succeed. ubuntu-latest is the last one.
   publish:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ secrets.DOCKER_REGISTRY_REGISTRY }}
           username: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
           password: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
       - run: |
-          version=$(sed -n 's/^ARG UBUNTU_VERSION=//p' runners/Dockerfile)
-          docker buildx imagetools create \
-            --tag "$IMAGE:ubuntu-${version:?}" --tag "$IMAGE:ubuntu-latest" \
-            "$IMAGE:build-amd64" "$IMAGE:build-arm64"
+          for version in 24.04 26.04; do
+            docker buildx imagetools create --tag "$IMAGE:ubuntu-$version" \
+              "$IMAGE:build-$version-amd64" "$IMAGE:build-$version-arm64"
+          done
+          docker buildx imagetools create --tag "$IMAGE:ubuntu-latest" "$IMAGE:ubuntu-$version"
