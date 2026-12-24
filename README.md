@@ -1,8 +1,54 @@
-# Runners GitHub Actions et Gitea sur Lambda MicroVMs
+# Runners GitHub Actions et Gitea sur EC2 ou Lambda MicroVMs
+
+Deux backends partagent la même Lambda Go, qui reçoit les webhooks `workflow_job` :
+
+- **EC2** ([`terraform/ec2`](terraform/ec2)), pour GitHub. Une instance ARM64 démarre à la demande, exécute les jobs l’un après l’autre et s’éteint quand la file est vide.
+- **Lambda MicroVMs** ([`terraform`](terraform)), pour GitHub et Gitea. Chaque job a sa propre VM.
+
+## Backend EC2
+
+Le label `runs-on` choisit l’image du runner :
+
+```yaml
+runs-on: lcp-ubuntu-latest # registry.example.com/library/github-runner:ubuntu-latest
+```
+
+La correspondance est la variable `runner_images`. Ajouter une ligne puis appliquer Terraform suffit pour un nouveau label. L’instance vérifie le tag dans le registre avant chaque job : une image publiée sert dès le job suivant.
+
+1. Le webhook enregistre le job dans DynamoDB et passe l’Auto Scaling group à 1. Le rappel de chaque minute réveille aussi l’instance si un job attend encore, et retrouve les webhooks perdus.
+2. L’instance demande un job à une seconde Lambda, que seul son rôle IAM peut appeler. Elle reçoit l’image et une configuration JIT GitHub.
+3. Elle lance un conteneur neuf, avec son propre daemon Docker. Conteneurs, réseaux et fichiers disparaissent avec le job.
+4. Après `idle_seconds` sans job (10 minutes par défaut), elle est supprimée. Seuls restent alors les coûts des Lambdas, de DynamoDB et des secrets.
+
+Le daemon Docker de l’instance est rootless : un job est root dans son conteneur, mais pas sur l’instance, et n’atteint pas les identifiants AWS de celle-ci. L’instance sert toutefois plusieurs jobs à la suite, l’isolation est donc plus faible qu’avec une MicroVM par job. Ne pas y exécuter les workflows de forks inconnus.
+
+**Un seul job tourne à la fois.** Tous les labels partagent le même Auto Scaling group, limité à une instance : les autres jobs attendent leur tour.
+
+L’instance est en Spot par défaut, avec 2 vCPU et 4 ou 8 Gio de mémoire selon le type obtenu parmi `instance_types`. AWS peut la reprendre avec deux minutes de préavis. Le contrôleur demande alors à GitHub de relancer le job, ce qui démarre une nouvelle instance :
+
+- le job repart du début, dès que les autres jobs du même run sont terminés (GitHub refuse avant) ;
+- il est relancé jusqu’à la troisième tentative, puis laissé en échec ;
+- la GitHub App doit avoir la permission **Actions: Read and write**, acceptée sur chaque installation.
+
+Un job qui déploie ou publie peut donc s’exécuter deux fois. Régler `spot = false` si ce n’est pas acceptable. Les images étant en ARM64 sur EC2, un workflow qui dépend de binaires x64 doit être adapté.
+
+### Images publiées
+
+[La CI](.github/workflows/publish-github-runner.yml) construit la cible `github` pour amd64 et arm64 à chaque changement de `runners/` sur `main`, puis publie `ubuntu-24.04` et `ubuntu-latest`. Pour passer à Ubuntu 26.04, changer `UBUNTU_VERSION` dans [`runners/Dockerfile`](runners/Dockerfile) : le tag devient `ubuntu-26.04` et `ubuntu-latest` suit. L’ancien tag reste disponible mais n’est plus mis à jour. Secrets requis : `DOCKER_REGISTRY_REGISTRY`, `DOCKER_REGISTRY_REPOSITORY`, `DOCKER_REGISTRY_USERNAME` et `DOCKER_REGISTRY_PASSWORD`. Le registre doit autoriser le `pull` anonyme.
+
+### Passer des MicroVMs à EC2
+
+1. Fusionner sur `main` et attendre la publication de l’image par la CI. Les images antérieures n’ont pas le bon point d’entrée.
+2. Publier l’image de la Lambda sur ECR ([Déployer](#déployer)) et reporter son digest dans `terraform/ec2/terraform.tfvars`, à partir de [l’exemple](terraform/ec2/terraform.tfvars.example). Reprendre les routes de la stack MicroVM. Pour que les workflows existants continuent de fonctionner, ajouter leur ancien label à `runner_images`, par exemple `"microvm-docker-github"`.
+3. Appliquer `terraform/ec2`. Les deux stacks cohabitent, sous des noms différents.
+4. Dans chaque GitHub App, passer la permission **Actions** à **Read and write**, puis remplacer l’URL du webhook par celle de `terraform -chdir=terraform/ec2 output webhook_urls`. Remettre l’ancienne URL suffit pour revenir en arrière.
+5. Une fois les jobs vérifiés, supprimer la stack MicroVM avec `terraform -chdir=terraform destroy`.
+
+## Backend MicroVM
 
 Un webhook signé `workflow_job` de GitHub ou Gitea déclenche une Lambda Go. La Lambda enregistre la demande dans DynamoDB, puis lance une MicroVM éphémère avec son propre daemon Docker. Le runner quitte après un job et la Lambda demande la suppression de la VM.
 
-## Architecture
+### Architecture
 
 ```mermaid
 flowchart LR
@@ -86,6 +132,8 @@ go test ./...
 make runner-bundles
 terraform -chdir=terraform init -backend=false
 terraform -chdir=terraform validate
+terraform -chdir=terraform/ec2 init -backend=false
+terraform -chdir=terraform/ec2 validate
 ```
 
 Après déploiement, exécuter un workflow par forge qui lance `docker run --rm hello-world`, résout un nom DNS depuis un conteneur et utilise Compose ou Buildx. Redélivrer son webhook et vérifier qu’AWS ne démarre qu’une seule VM pour cette tentative. Contrôler que la VM est terminée après la sortie du runner. En cas d’échec au démarrage, consulter les groupes CloudWatch `/aws/lambda/<name>` et `/aws/lambda/microvms/<name>/jobs`, puis relancer le job.
