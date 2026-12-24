@@ -1,0 +1,57 @@
+name: Publish GitHub runner image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - runners/**
+      - .github/workflows/publish-github-runner.yml
+
+permissions:
+  contents: read
+
+concurrency: publish-github-runner
+
+env:
+  IMAGE: ${{ secrets.DOCKER_REGISTRY_REGISTRY }}/${{ secrets.DOCKER_REGISTRY_REPOSITORY }}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ secrets.DOCKER_REGISTRY_REGISTRY }}
+          username: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
+          password: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
+      - run: docker buildx build --provenance=false --target github --push --tag "$IMAGE:build-${{ matrix.arch }}" runners
+
+  # The Ubuntu version comes from the Dockerfile, so an upgrade there also
+  # changes the tag.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ secrets.DOCKER_REGISTRY_REGISTRY }}
+          username: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
+          password: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
+      - run: |
+          version=$(sed -n 's/^ARG UBUNTU_VERSION=//p' runners/Dockerfile)
+          docker buildx imagetools create \
+            --tag "$IMAGE:ubuntu-${version:?}" --tag "$IMAGE:ubuntu-latest" \
+            "$IMAGE:build-amd64" "$IMAGE:build-arm64"
