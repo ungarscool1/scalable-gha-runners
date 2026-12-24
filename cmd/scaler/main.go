@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -66,6 +67,7 @@ type configuration struct {
 
 type app struct {
 	configuration
+	ec2      ec2Pool
 	jobs     jobStore
 	microvms microvmClient
 	secrets  secretReader
@@ -112,6 +114,13 @@ func main() {
 			},
 		},
 	}
+	if group := os.Getenv("EC2_RUNNER_GROUP"); group != "" {
+		server.ec2 = ec2Pool{group: group, client: autoscaling.NewFromConfig(cfg)}
+		if os.Getenv("EC2_RUNNER_WORKER") == "true" {
+			lambda.Start(server.handleEC2Worker)
+			return
+		}
+	}
 	lambda.Start(server.handle)
 }
 
@@ -125,6 +134,9 @@ func (a *app) handle(ctx context.Context, payload json.RawMessage) (events.Lambd
 		return response(400), nil
 	}
 	if event.Source == "aws.events" && event.DetailType == "Scheduled Event" && event.RequestContext.HTTP.Method == "" {
+		if a.ec2.client != nil {
+			return response(204), a.reconcileEC2(ctx)
+		}
 		return response(204), a.retryWork(ctx)
 	}
 	if event.RequestContext.HTTP.Method != http.MethodPost {

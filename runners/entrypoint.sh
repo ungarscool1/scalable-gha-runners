@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 umask 077
+
+# Strip the runtime identity before starting Docker or any workflow process.
+for name in $(compgen -e | grep -E '^(AWS_|_AWS_|LAMBDA_|_LAMBDA_|_HANDLER$|_X_AMZN)'); do
+    unset "$name"
+done
+
+# Consume the bootstrap payload before starting any long-lived process.
+config="$(cat)"
+exec </dev/null
 
 docker_driver="${DOCKER_STORAGE_DRIVER:-vfs}"
 docker_pid=
@@ -47,14 +57,6 @@ if ! start_docker "$docker_driver"; then
     fi
 fi
 
-# The MicroVM runtime exports Lambda variables such as AWS_REGION and the
-# execution role credentials. Jobs must not inherit them: AWS_REGION would
-# override a workflow's AWS_DEFAULT_REGION and the role is meant for logs only.
-for name in $(compgen -e | grep -E '^(AWS_|_AWS_|LAMBDA_|_LAMBDA_|_HANDLER$|_X_AMZN)'); do
-    unset "$name"
-done
-
-config="$(cat)"
 export HOME=/home/runner
 # The runtime forbids privilege escalation, so jobs that need root (apt-get,
 # dpkg, sudo) can only work if the runner itself is root.

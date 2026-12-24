@@ -16,6 +16,8 @@ github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.20 h1:6w1/IgCQ1c1Z6MqCd8
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.20/go.mod h1:A1jumYEo8ceKoQlC9WXX4lBGSJHrjEUthYGZDhDSOeg=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.20 h1:zXQAwhRiycHJYRk70aDVq5+1aAa07GFW6MMByNKOmfY=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.20/go.mod h1:qKCDzTCKRN+i50+Z0TlvmgaQ/VMEWwFVIn/NpkTRB50=
+github.com/aws/aws-sdk-go-v2/service/autoscaling v1.84.3 h1:Z1aJwfB9bYm1HfLUtTt75/zD6zXfp4Sh+RZR8wDtsI4=
+github.com/aws/aws-sdk-go-v2/service/autoscaling v1.84.3/go.mod h1:E+arJuUFAY9+Pr2QuaJLf7EjgtK/Lj6L0m+nrU5CGs0=
 github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.3 h1:x27Mbc5YBxkoLnhLGB5427NuRyRG5uAP0dR54554y4Q=
 github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.3/go.mod h1:Q8p5S9IySMybYVSgHDfx3SpKqE2rXD98OqGb4WbpIbI=
 github.com/aws/aws-sdk-go-v2/service/dynamodbstreams v1.50.3 h1:lZmiPtVQBtSKLvfaijfidxN8JjigosHCJgOtWE1AlhE=

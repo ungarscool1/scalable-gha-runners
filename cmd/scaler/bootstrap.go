@@ -27,6 +27,7 @@ type credentials struct {
 }
 
 type bootstrapConfig struct {
+	Draining    bool     `json:"draining,omitempty"`
 	JITConfig   string   `json:"jit_config,omitempty"`
 	InstanceURL string   `json:"instance_url,omitempty"`
 	Token       string   `json:"token,omitempty"`

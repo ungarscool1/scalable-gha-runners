@@ -125,6 +125,10 @@ func (a *app) backfillRoute(ctx context.Context, name string, r route) (int, err
 
 // listQueued returns the queued jobs of the repositories the route serves.
 func (a *app) listQueued(ctx context.Context, r route) ([]queuedJob, error) {
+	return a.findQueued(ctx, r, nil)
+}
+
+func (a *app) findQueued(ctx context.Context, r route, first func(queuedJob) bool) ([]queuedJob, error) {
 	if a.queuedJobs != nil {
 		return a.queuedJobs(ctx, r)
 	}
@@ -185,7 +189,11 @@ func (a *app) listQueued(ctx context.Context, r route) ([]queuedJob, error) {
 						continue
 					}
 					seen[j.ID] = true
-					queued = append(queued, queuedJob{ID: j.ID, Attempt: j.Attempt, RepoID: repo.ID, Repository: name, Labels: j.Labels})
+					q := queuedJob{ID: j.ID, Attempt: j.Attempt, RepoID: repo.ID, Repository: name, Labels: j.Labels}
+					if first != nil && first(q) {
+						return []queuedJob{q}, nil
+					}
+					queued = append(queued, q)
 				}
 			}
 		}

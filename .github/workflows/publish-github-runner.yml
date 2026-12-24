@@ -1,0 +1,57 @@
+name: Publish GitHub runner image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - runners/**
+      - .github/workflows/publish-github-runner.yml
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Build ARM64 image
+        run: docker build --platform linux/arm64 --target github --tag gha-runner-local runners
+
+      - name: Publish to Docker registry
+        env:
+          DOCKER_REGISTRY_REGISTRY: ${{ secrets.DOCKER_REGISTRY_REGISTRY }}
+          DOCKER_REGISTRY_REPOSITORY: ${{ secrets.DOCKER_REGISTRY_REPOSITORY }}
+          DOCKER_REGISTRY_USERNAME: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
+          DOCKER_REGISTRY_PASSWORD: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
+        shell: bash
+        run: |
+          set +x
+          : "${DOCKER_REGISTRY_REGISTRY:?Missing DOCKER_REGISTRY_REGISTRY}"
+          : "${DOCKER_REGISTRY_REPOSITORY:?Missing DOCKER_REGISTRY_REPOSITORY}"
+          : "${DOCKER_REGISTRY_USERNAME:?Missing DOCKER_REGISTRY_USERNAME}"
+          : "${DOCKER_REGISTRY_PASSWORD:?Missing DOCKER_REGISTRY_PASSWORD}"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+
+          ref="$DOCKER_REGISTRY_REGISTRY/$DOCKER_REGISTRY_REPOSITORY:$GITHUB_SHA"
+          if ! printf '%s\n' "$DOCKER_REGISTRY_PASSWORD" |
+              docker login --username "$DOCKER_REGISTRY_USERNAME" --password-stdin "$DOCKER_REGISTRY_REGISTRY" >/dev/null 2>&1; then
+            echo "Docker registry login failed. Check HTTPS reachability and the publishing account." >&2
+            exit 1
+          fi
+          unset DOCKER_REGISTRY_PASSWORD DOCKER_REGISTRY_USERNAME
+          docker tag gha-runner-local "$ref" >/dev/null 2>&1
+          if ! output=$(docker push "$ref" 2>&1); then
+            echo "Docker registry push failed. Check the publishing account and repository settings." >&2
+            exit 1
+          fi
+          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) .*/\1/p' <<< "$output")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'Image digest: %s\n' "$digest"

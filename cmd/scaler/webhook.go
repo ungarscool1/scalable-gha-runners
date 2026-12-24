@@ -93,6 +93,12 @@ func (a *app) webhook(ctx context.Context, name string, req events.LambdaFunctio
 	if !ok {
 		return response(204)
 	}
+	if a.ec2.client != nil {
+		if err := a.wakeEC2(ctx); err != nil {
+			return failed("wake EC2 runner", err)
+		}
+		return response(202)
+	}
 	if !functionDomain.MatchString(req.RequestContext.DomainName) {
 		return response(400)
 	}
