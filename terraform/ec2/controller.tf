@@ -2,8 +2,8 @@ locals {
   group_name = "${var.name}-runners"
   group_arn  = "arn:${data.aws_partition.current.partition}:autoscaling:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.group_name}"
 
-  # The scaler receives the webhooks and wakes the group. The worker answers
-  # the instance, which reaches it with its IAM role only.
+  # The scaler reads the queued jobs from GitHub and wakes the group. The worker
+  # answers the instance, which reaches it with its IAM role only.
   controllers = {
     scaler = {
       group_action  = "autoscaling:SetDesiredCapacity"
@@ -155,14 +155,9 @@ resource "aws_lambda_function" "controller" {
   depends_on = [aws_iam_role_policy.controller]
 }
 
-resource "aws_lambda_function_url" "webhook" {
-  function_name      = aws_lambda_function.controller["scaler"].function_name
-  authorization_type = "NONE"
-}
-
 locals {
   events = {
-    retry             = { schedule = "rate(1 minute)", pattern = null }
+    pull              = { schedule = "rate(1 minute)", pattern = null }
     spot-interruption = { schedule = null, pattern = { source = ["aws.ec2"], detail-type = ["EC2 Spot Instance Interruption Warning"] } }
   }
 }
@@ -187,8 +182,4 @@ resource "aws_lambda_permission" "scaler" {
   function_name = aws_lambda_function.controller["scaler"].function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.scaler[each.key].arn
-}
-
-output "webhook_urls" {
-  value = { for name in keys(var.routes) : name => "${aws_lambda_function_url.webhook.function_url}webhooks/${name}" }
 }

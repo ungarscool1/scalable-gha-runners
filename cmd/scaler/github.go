@@ -4,21 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
 type credentials struct {
-	WebhookSecret string `json:"webhook_secret"`
-	AppID         int64  `json:"app_id"`
-	PrivateKey    string `json:"private_key_pem"`
+	AppID      int64  `json:"app_id"`
+	PrivateKey string `json:"private_key_pem"`
 }
 
 func (a *app) githubJIT(ctx context.Context, r route, secret credentials, j job, name string) (string, error) {
@@ -42,8 +43,7 @@ func (a *app) githubJIT(ctx context.Context, r route, secret credentials, j job,
 		return "", fmt.Errorf("GitHub installation token missing")
 	}
 
-	owner, repo, _ := strings.Cut(j.Repository, "/")
-	path = "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/actions/runners/generate-jitconfig"
+	path = actionsPath(j.Repository) + "/runners/generate-jitconfig"
 	var result struct {
 		Config string `json:"encoded_jit_config"`
 	}
@@ -62,24 +62,31 @@ func (a *app) githubJIT(ctx context.Context, r route, secret credentials, j job,
 }
 
 func (a *app) githubPost(ctx context.Context, token, path string, input, output any) error {
-	_, err := a.githubDo(ctx, http.MethodPost, token, path, input, output, http.StatusCreated)
-	return err
+	return a.githubDo(ctx, http.MethodPost, token, path, input, output, http.StatusCreated)
 }
 
-// githubDo calls the GitHub API and returns the response headers. The status
-// is part of the error so callers can tell a missing resource from an outage.
-func (a *app) githubDo(ctx context.Context, method, token, path string, input, output any, want int) (http.Header, error) {
+func (a *app) githubGet(ctx context.Context, token, path string, output any) error {
+	return a.githubDo(ctx, http.MethodGet, token, path, nil, output, http.StatusOK)
+}
+
+func actionsPath(repository string) string {
+	owner, repo, _ := strings.Cut(repository, "/")
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/actions"
+}
+
+// githubDo calls the GitHub API. The status is part of the error so callers can tell a missing resource from an outage.
+func (a *app) githubDo(ctx context.Context, method, token, path string, input, output any, want int) error {
 	var payload io.Reader
 	if input != nil {
 		body, err := json.Marshal(input)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		payload = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "https://api.github.com"+path, payload)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -89,16 +96,16 @@ func (a *app) githubDo(ctx context.Context, method, token, path string, input, o
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	res, err := a.http.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != want {
-		return nil, &githubError{Status: res.StatusCode, Path: path}
+		return &githubError{Status: res.StatusCode, Path: path}
 	}
 	if output == nil {
-		return res.Header, nil
+		return nil
 	}
-	return res.Header, json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(output)
+	return json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(output)
 }
 
 type githubError struct {
@@ -125,4 +132,74 @@ func appJWT(secret credentials) (string, error) {
 		IssuedAt:  jwt.NewNumericDate(now.Add(-30 * time.Second)),
 		ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
 	}).SignedString(key)
+}
+
+type tokenCache struct {
+	mu      sync.Mutex
+	entries map[string]cachedToken
+}
+
+type cachedToken struct {
+	value   string
+	expires time.Time
+}
+
+// githubJobStatus reads the state of a queued job with a read-only
+// installation token, cached for the warm life of the Lambda.
+func (a *app) githubJobStatus(ctx context.Context, r route, j job) (string, error) {
+	if a.jobStatus != nil {
+		return a.jobStatus(ctx, r, j)
+	}
+	token, err := a.actionsToken(ctx, r, "read")
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+	}
+	err = a.githubGet(ctx, token, fmt.Sprintf("%s/jobs/%d", actionsPath(j.Repository), j.JobID), &result)
+	var failure *githubError
+	if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
+		return "gone", nil
+	}
+	if result.Status == "completed" && result.Conclusion == "cancelled" {
+		return "cancelled", err
+	}
+	return result.Status, err
+}
+
+func (a *app) actionsToken(ctx context.Context, r route, access string) (string, error) {
+	key := r.SecretARN + "#" + access
+	a.tokens.mu.Lock()
+	defer a.tokens.mu.Unlock()
+	if cached, ok := a.tokens.entries[key]; ok && time.Until(cached.expires) > 5*time.Minute {
+		return cached.value, nil
+	}
+	secret, err := a.readSecret(ctx, r.SecretARN)
+	if err != nil {
+		return "", err
+	}
+	appToken, err := appJWT(secret)
+	if err != nil {
+		return "", err
+	}
+	var installation struct {
+		Token string `json:"token"`
+	}
+	request := struct {
+		Permissions map[string]string `json:"permissions"`
+	}{map[string]string{"actions": access}}
+	path := fmt.Sprintf("/app/installations/%d/access_tokens", r.InstallationID)
+	if err := a.githubPost(ctx, appToken, path, request, &installation); err != nil {
+		return "", err
+	}
+	if installation.Token == "" {
+		return "", fmt.Errorf("GitHub installation token missing")
+	}
+	if a.tokens.entries == nil {
+		a.tokens.entries = map[string]cachedToken{}
+	}
+	a.tokens.entries[key] = cachedToken{installation.Token, time.Now().Add(55 * time.Minute)}
+	return installation.Token, nil
 }
