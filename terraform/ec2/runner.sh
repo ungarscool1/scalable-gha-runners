@@ -56,8 +56,8 @@ run_job() {
     # The image starts its own Docker daemon, hence --privileged and the volume.
     # Containers, networks and files of a job disappear with it.
     docker run --rm --interactive --privileged --volume /var/lib/docker \
-        --env RUNNER_PROVIDER=github --env RUNNER_IDLE_SECONDS=120 \
-        --env DOCKER_STORAGE_DRIVER=overlay2 --env RUNNER_MANUALLY_TRAP_SIG=1 "$image" < "$response"
+        --env RUNNER_IDLE_SECONDS=120 --env RUNNER_MANUALLY_TRAP_SIG=1 \
+        "$image" < "$response"
 }
 
 last_job=$SECONDS

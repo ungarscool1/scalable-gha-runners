@@ -12,17 +12,14 @@ import (
 
 const (
 	backfillEvery      = 180 // seconds between two scans of one route
-	backfillPerSweep   = 8   // VMs requested by one scan
+	backfillPerSweep   = 50  // jobs added by one scan
 	backfillMaxRepos   = 40
 	backfillMaxRuns    = 60
 	backfillRunTimeout = 25 * time.Second
 )
 
-// A runner takes any queued job of its repository, not the one it was
-// started for. A job can therefore stay queued after its own VM left with
-// another job, or after its launch was dropped, and no webhook will come
-// again. The backfill compares the jobs GitHub still shows as queued with the
-// runners that can still take one, and starts the missing VMs.
+// A job can stay queued on GitHub without a launch request, for example after
+// a webhook that never arrived. The backfill adds the missing requests.
 type queuedJob struct {
 	ID         int64
 	Attempt    int64
@@ -31,24 +28,19 @@ type queuedJob struct {
 	Labels     []string
 }
 
-// planBackfill returns the queued jobs that need an extra VM: those beyond the
-// runners already on their way, oldest listing first, at most limit.
-func planBackfill(queued []queuedJob, capacity, limit int) []queuedJob {
-	missing := len(queued) - capacity
-	if missing <= 0 {
-		return nil
+// planBackfill returns at most limit queued jobs that have no request yet.
+func planBackfill(queued []queuedJob, waiting map[int64]bool, limit int) []queuedJob {
+	var missing []queuedJob
+	for _, q := range queued {
+		if !waiting[q.ID] && len(missing) < limit {
+			missing = append(missing, q)
+		}
 	}
-	if missing > limit {
-		missing = limit
-	}
-	return queued[:missing]
+	return missing
 }
 
 func (a *app) backfillQueued(ctx context.Context) {
 	for name, r := range a.Routes {
-		if r.Provider != "github" {
-			continue
-		}
 		due, err := a.jobs.claimSweep(ctx, "backfill-"+name, time.Now().Unix(), backfillEvery)
 		if err != nil || !due {
 			if err != nil {
@@ -65,26 +57,21 @@ func (a *app) backfillQueued(ctx context.Context) {
 		if err != nil {
 			log.Printf("backfill for route %s: %v", name, err)
 		} else if count > 0 {
-			log.Printf("started %d runners for jobs GitHub still shows as queued on route %s", count, name)
+			log.Printf("added %d jobs that GitHub still shows as queued on route %s", count, name)
 		}
 	}
 }
 
 func (a *app) backfillRoute(ctx context.Context, name string, r route) (int, error) {
-	callback, err := a.jobs.callback(ctx)
-	if err != nil || callback == "" {
-		return 0, err
-	}
 	list, err := a.listQueued(ctx, r)
 	if err != nil {
 		return 0, err
 	}
 	now := time.Now()
-	capacity, err := a.jobs.runnerCapacity(ctx, name, now.Unix())
+	waiting, err := a.jobs.waiting(ctx)
 	if err != nil {
 		return 0, err
 	}
-	// Only jobs a profile of the route would serve count against capacity.
 	var matching []queuedJob
 	profiles := map[int64]profile{}
 	for _, q := range list {
@@ -94,19 +81,16 @@ func (a *app) backfillRoute(ctx context.Context, name string, r route) (int, err
 		}
 	}
 	count := 0
-	for _, q := range planBackfill(matching, capacity, backfillPerSweep) {
+	for _, q := range planBackfill(matching, waiting, backfillPerSweep) {
 		j := job{
-			// The time bucket keeps two scans from asking twice for one job
-			// while a VM is still starting.
+			// The time bucket lets a later scan ask again for a job whose
+			// request expired.
 			ID:          digest(fmt.Sprintf("%s/%d/%d/%d/backfill/%d", name, q.RepoID, q.ID, q.Attempt, now.Unix()/backfillEvery)),
 			Route:       name,
 			RepoID:      q.RepoID,
 			JobID:       q.ID,
 			Repository:  q.Repository,
 			Profile:     profiles[q.ID],
-			CallbackURL: callback,
-			Ticket:      randomTicket(),
-			ClientToken: randomTicket(),
 			Pending:     pendingLaunch,
 			NextAttempt: now.Unix(),
 			LaunchBy:    now.Add(launchWindow).Unix(),

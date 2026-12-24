@@ -25,88 +25,76 @@ type recordJobs struct {
 	saved map[string]job
 }
 
+func (s recordJobs) claimSweep(context.Context, string, int64, int64) (bool, error) {
+	return true, nil
+}
+
 func (s recordJobs) create(_ context.Context, j job) (bool, error) {
+	_, found := s.saved[j.ID]
 	s.saved[j.ID] = j
-	// Skip RunMicrovm here so the test exercises only webhook routing.
-	return false, nil
+	return !found, nil
 }
 
 func TestWorkflowWebhook(t *testing.T) {
-	for _, test := range []struct {
-		provider string
-		labels   []string
-		event    string
-		sig      string
-		prefix   string
-	}{
-		{"github", []string{"self-hosted", "MICROVM-DOCKER"}, "x-github-event", "x-hub-signature-256", "sha256="},
-		{"gitea", []string{"microvm-docker"}, "x-gitea-event", "x-gitea-signature", ""},
-	} {
-		t.Run(test.provider, func(t *testing.T) {
-			store := recordJobs{saved: make(map[string]job)}
-			a := app{jobs: store, secrets: testSecret{}, configuration: configuration{
-				Routes: map[string]route{
-					"project": {Provider: test.provider, Repositories: map[string]int64{"owner/repo": 42, "owner/another": 43}, InstallationID: 10, Profiles: []string{"microvm-docker"}},
-				},
-				Profiles: map[string]profile{
-					"microvm-docker": {Provider: test.provider, Labels: []string{"self-hosted", "microvm-docker"}},
-				},
-			}}
-			var wf workflowEvent
-			wf.Action, wf.Job.ID, wf.Job.Attempt, wf.Job.Labels = "queued", 21, 1, test.labels
-			wf.Repository.ID, wf.Repository.FullName, wf.Installation.ID = 42, "owner/repo", 10
-			req := events.LambdaFunctionURLRequest{
-				Headers: map[string]string{test.event: "workflow_job"},
-				RequestContext: events.LambdaFunctionURLRequestContext{
-					DomainName: "123abc.lambda-url.eu-west-3.on.aws",
-				},
-			}
-			send := func(authenticated bool) int {
-				t.Helper()
-				raw, err := json.Marshal(wf)
-				if err != nil {
-					t.Fatal(err)
-				}
-				req.Body = string(raw)
-				mac := hmac.New(sha256.New, []byte("test-key"))
-				mac.Write(raw)
-				if !authenticated {
-					mac.Write([]byte("tampered"))
-				}
-				req.Headers[test.sig] = test.prefix + hex.EncodeToString(mac.Sum(nil))
-				return a.webhook(context.Background(), "project", req).StatusCode
-			}
-			if got := send(false); got != 401 {
-				t.Fatalf("invalid signature returned %d", got)
-			}
-			wf.Job.Labels = []string{"ubuntu-latest"}
-			if got := send(true); got != 204 {
-				t.Fatalf("non-profile label returned %d", got)
-			}
-			wf.Job.Labels = test.labels
-			wf.Repository.ID++
-			if got := send(true); got != 204 {
-				t.Fatalf("unassigned repo returned %d", got)
-			}
-			wf.Repository.ID--
-			for range 2 {
-				if got := send(true); got != 202 {
-					t.Fatalf("queued event returned %d", got)
-				}
-			}
-			if len(store.saved) != 1 {
-				t.Fatalf("duplicate webhook produced %d launch keys", len(store.saved))
-			}
-			wf.Job.Attempt++
-			if got := send(true); got != 202 || len(store.saved) != 2 {
-				t.Fatalf("rerun returned %d with %d launch keys", got, len(store.saved))
-			}
-			for _, j := range store.saved {
-				if j.CallbackURL != "https://123abc.lambda-url.eu-west-3.on.aws" {
-					t.Fatalf("unexpected bootstrap URL: %q", j.CallbackURL)
-				}
-			}
-		})
+	store, group := recordJobs{saved: make(map[string]job)}, &scalingStub{}
+	a := app{jobs: store, secrets: testSecret{}, ec2: ec2Pool{client: group}, configuration: configuration{
+		Routes: map[string]route{
+			"project": {Repositories: map[string]int64{"owner/repo": 42, "owner/another": 43}, InstallationID: 10, Profiles: []string{"lcp-ubuntu"}},
+		},
+		Profiles: map[string]profile{"lcp-ubuntu": {Labels: []string{"self-hosted", "lcp-ubuntu"}}},
+	}}
+	var wf workflowEvent
+	wf.Action, wf.Job.ID, wf.Job.Attempt = "queued", 21, 1
+	wf.Repository.ID, wf.Repository.FullName, wf.Installation.ID = 42, "owner/repo", 10
+	send := func(authenticated bool) int {
+		t.Helper()
+		raw, err := json.Marshal(wf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mac := hmac.New(sha256.New, []byte("test-key"))
+		mac.Write(raw)
+		if !authenticated {
+			mac.Write([]byte("tampered"))
+		}
+		return a.webhook(context.Background(), "project", events.LambdaFunctionURLRequest{
+			Body: string(raw),
+			Headers: map[string]string{
+				"x-github-event":      "workflow_job",
+				"x-hub-signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil)),
+			},
+		}).StatusCode
+	}
+
+	wf.Job.Labels = []string{"ubuntu-latest"}
+	if got := send(false); got != 401 {
+		t.Fatalf("invalid signature returned %d", got)
+	}
+	if got := send(true); got != 204 {
+		t.Fatalf("non-profile label returned %d", got)
+	}
+	wf.Job.Labels = []string{"self-hosted", "LCP-Ubuntu"}
+	wf.Repository.ID++
+	if got := send(true); got != 204 {
+		t.Fatalf("unassigned repo returned %d", got)
+	}
+	wf.Repository.ID--
+	wf.Installation.ID++
+	if got := send(true); got != 204 {
+		t.Fatalf("another installation returned %d", got)
+	}
+	wf.Installation.ID--
+	for range 2 {
+		if got := send(true); got != 202 {
+			t.Fatalf("queued event returned %d", got)
+		}
+	}
+	if len(store.saved) != 1 || group.woken != 1 {
+		t.Fatalf("duplicate webhook produced %d requests and %d wake-ups", len(store.saved), group.woken)
+	}
+	wf.Job.Attempt++
+	if got := send(true); got != 202 || len(store.saved) != 2 {
+		t.Fatalf("rerun returned %d with %d requests", got, len(store.saved))
 	}
 }
 
@@ -132,13 +120,13 @@ func TestRouteAllows(t *testing.T) {
 
 func TestDefaultProfile(t *testing.T) {
 	a := app{configuration: configuration{Profiles: map[string]profile{
-		"microvm": {Provider: "github", Labels: []string{"linux", "microvm", "self-hosted"}},
+		"lcp-ubuntu": {Labels: []string{"linux", "lcp-ubuntu", "self-hosted"}},
 	}}}
-	r := route{Provider: "github", Profiles: []string{"microvm"}}
+	r := route{Profiles: []string{"lcp-ubuntu"}}
 	if _, ok := a.matchProfile(r, []string{"self-hosted"}); ok {
 		t.Fatal("a bare self-hosted label matched without default_profile")
 	}
-	r.DefaultProfile = "microvm"
+	r.DefaultProfile = "lcp-ubuntu"
 	for _, test := range []struct {
 		labels []string
 		want   bool
@@ -147,10 +135,10 @@ func TestDefaultProfile(t *testing.T) {
 		{[]string{"Self-Hosted", "linux"}, true},
 		{[]string{"self-hosted", "gpu"}, false},
 		{[]string{"ubuntu-24.04"}, false},
-		{[]string{"self-hosted", "microvm"}, true},
+		{[]string{"self-hosted", "lcp-ubuntu"}, true},
 	} {
 		p, ok := a.matchProfile(r, test.labels)
-		if ok != test.want || (ok && p.Name != "microvm") {
+		if ok != test.want || (ok && p.Name != "lcp-ubuntu") {
 			t.Errorf("matchProfile(%v) = %q, %v", test.labels, p.Name, ok)
 		}
 	}

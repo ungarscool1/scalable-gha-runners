@@ -4,7 +4,6 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/scaler/ cmd/scaler/
-COPY internal/ internal/
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -buildvcs=false -trimpath \
     -tags lambda.norpc -ldflags="-s -w" -o /scaler ./cmd/scaler
 

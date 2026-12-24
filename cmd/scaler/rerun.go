@@ -17,7 +17,8 @@ import (
 // or cancels the job and never retries it, so the controller asks for a re-run.
 // That run sends a new `queued` webhook, which starts another instance.
 const (
-	pendingRerun = "rerun"
+	pendingLaunch = "launch"
+	pendingRerun  = "rerun"
 	// A job that keeps losing its instance is left to the user.
 	maxRerunAttempt = 3
 )
@@ -26,18 +27,13 @@ var ec2RunnerName = regexp.MustCompile(`^ec2-(i-[0-9a-f]{17})-[0-9a-f]{12}$`)
 
 func interruptionKey(instanceID string) string { return "interrupted#" + instanceID }
 
-func (a *app) interrupted(ctx context.Context, instanceID string) (bool, error) {
-	record, err := a.jobs.get(ctx, interruptionKey(instanceID))
-	return record.ID != "", err
-}
-
 // jobCompleted plans the re-run of a job that ended on a reclaimed instance.
 func (a *app) jobCompleted(ctx context.Context, name string, w workflowEvent) events.LambdaFunctionURLResponse {
 	runner := ec2RunnerName.FindStringSubmatch(w.Job.RunnerName)
 	if runner == nil || (w.Job.Conclusion != "failure" && w.Job.Conclusion != "cancelled") {
 		return response(204)
 	}
-	reclaimed, err := a.interrupted(ctx, runner[1])
+	reclaimed, err := a.jobs.interrupted(ctx, runner[1])
 	if err != nil {
 		return failed("read Spot interruption", err)
 	}

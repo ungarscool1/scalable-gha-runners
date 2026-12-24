@@ -20,6 +20,47 @@ const (
 	maxDeliveryTries  = 6
 )
 
+// retryWork runs every minute. It recovers lost webhooks, re-runs the jobs of
+// reclaimed instances and wakes the instance while jobs are waiting.
+func (a *app) retryWork(ctx context.Context) error {
+	a.redeliverFailed(ctx)
+	a.backfillQueued(ctx)
+	now := time.Now().Unix()
+	reruns, err := a.jobs.due(ctx, pendingRerun, now)
+	if err != nil {
+		return err
+	}
+	for _, j := range reruns {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 5*time.Second {
+			break
+		}
+		attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if err := a.rerun(attempt, j); err != nil {
+			log.Printf("re-run of job %d of %s will be retried: %v", j.JobID, j.Repository, err)
+		}
+		cancel()
+	}
+	pending, err := a.jobs.due(ctx, pendingLaunch, now)
+	if err != nil {
+		return err
+	}
+	wake := false
+	for _, j := range pending {
+		if now < j.LaunchBy {
+			wake = true
+			continue
+		}
+		log.Printf("launch window expired for job %d of %s, it stays queued on GitHub", j.JobID, j.Repository)
+		if err := a.jobs.finish(ctx, j.ID, pendingLaunch); err != nil {
+			return err
+		}
+	}
+	if !wake {
+		return nil
+	}
+	return a.wakeEC2(ctx)
+}
+
 // GitHub does not retry a webhook that got a 429 or a 5xx, for example when
 // the Lambda concurrency limit is reached during a burst. Its delivery log
 // still lists them, so the controller asks GitHub to send them again.
@@ -65,9 +106,6 @@ func selectRedeliveries(list []delivery, installation int64, now time.Time, limi
 
 func (a *app) redeliverFailed(ctx context.Context) {
 	for name, r := range a.Routes {
-		if r.Provider != "github" {
-			continue
-		}
 		due, err := a.jobs.claimSweep(ctx, "redeliver-"+name, time.Now().Unix(), sweepEvery)
 		if err != nil || !due {
 			if err != nil {

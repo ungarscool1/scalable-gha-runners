@@ -31,9 +31,13 @@ type queueStore struct {
 	reclaimed string
 }
 
-func (s *queueStore) due(context.Context, string, int64) ([]job, error) { return s.pending, nil }
-func (s *queueStore) lease(context.Context, job, int64) (bool, error)   { return true, nil }
-func (s *queueStore) releaseSlot(context.Context, string) error         { return nil }
+func (s *queueStore) due(_ context.Context, phase string, _ int64) ([]job, error) {
+	if phase != pendingLaunch {
+		return nil, nil
+	}
+	return s.pending, nil
+}
+func (s *queueStore) lease(context.Context, job, int64) (bool, error) { return true, nil }
 func (s *queueStore) claimSweep(context.Context, string, int64, int64) (bool, error) {
 	return true, nil
 }
@@ -112,14 +116,14 @@ func ec2TestApp(t *testing.T, status map[int64]string) (*app, *queueStore, *scal
 	store, group, github := &queueStore{}, &scalingStub{}, &githubStub{}
 	return &app{
 		configuration: configuration{
-			Routes: map[string]route{"lcp": {Provider: "github", Owners: []string{"lcp"}, Profiles: []string{"lcp-ubuntu-latest", "lcp-ubuntu-24.04"}}},
+			Routes: map[string]route{"lcp": {Owners: []string{"lcp"}, Profiles: []string{"lcp-ubuntu-latest", "lcp-ubuntu-24.04"}}},
 			Profiles: map[string]profile{
-				"lcp-ubuntu-latest": {Provider: "github", Image: "registry/runner:ubuntu-latest", Labels: []string{"self-hosted", "lcp-ubuntu-latest"}},
-				"lcp-ubuntu-24.04":  {Provider: "github", Image: "registry/runner:ubuntu-24.04", Labels: []string{"self-hosted", "lcp-ubuntu-24.04"}},
+				"lcp-ubuntu-latest": {Image: "registry/runner:ubuntu-latest", Labels: []string{"self-hosted", "lcp-ubuntu-latest"}},
+				"lcp-ubuntu-24.04":  {Image: "registry/runner:ubuntu-24.04", Labels: []string{"self-hosted", "lcp-ubuntu-24.04"}},
 			},
 		},
 		jobs:    store,
-		ec2:     &ec2Pool{group: "runners", client: group},
+		ec2:     ec2Pool{group: "runners", client: group},
 		secrets: appSecret{string(secret)},
 		http:    &http.Client{Transport: github},
 		jobStatus: func(_ context.Context, _ route, j job) (string, error) {
@@ -182,23 +186,26 @@ func TestEC2WorkerDrainsOnlyAnEmptyQueue(t *testing.T) {
 	}
 }
 
-func TestEC2LaunchWakesTheGroup(t *testing.T) {
+func TestRetryWakesTheGroupWhileJobsWait(t *testing.T) {
 	a, store, group, _ := ec2TestApp(t, nil)
-	j := a.testJob(t, 1, "lcp-ubuntu-latest")
-	if err := a.launch(context.Background(), j); err != nil || group.woken != 1 || len(store.finished) != 0 {
-		t.Fatalf("launch must wake the group and keep the request: err=%v woken=%d finished=%v", err, group.woken, store.finished)
+	a.Routes = nil // no GitHub calls
+	ctx := context.Background()
+	if err := a.retryWork(ctx); err != nil || group.woken != 0 {
+		t.Fatalf("an empty queue woke the group: err=%v woken=%d", err, group.woken)
 	}
-	j.LaunchBy = time.Now().Unix()
-	if err := a.launch(context.Background(), j); err != nil || group.woken != 1 || len(store.finished) != 1 {
-		t.Fatal("an expired request must be dropped without waking the group")
+	expired := job{ID: "expired", Pending: pendingLaunch, LaunchBy: time.Now().Unix()}
+	store.pending = []job{expired}
+	if err := a.retryWork(ctx); err != nil || group.woken != 0 || len(store.finished) != 1 {
+		t.Fatalf("an expired request must be dropped: err=%v woken=%d finished=%v", err, group.woken, store.finished)
+	}
+	store.pending = []job{expired, {ID: "waiting", Pending: pendingLaunch, LaunchBy: time.Now().Add(time.Hour).Unix()}}
+	if err := a.retryWork(ctx); err != nil || group.woken != 1 {
+		t.Fatalf("a waiting job did not wake the group: err=%v woken=%d", err, group.woken)
 	}
 }
 
-func (s *queueStore) get(_ context.Context, id string) (job, error) {
-	if s.reclaimed != "" && id == interruptionKey(s.reclaimed) {
-		return job{ID: id}, nil
-	}
-	return job{}, nil
+func (s *queueStore) interrupted(_ context.Context, id string) (bool, error) {
+	return s.reclaimed == id, nil
 }
 
 func (s *queueStore) recordInterruption(_ context.Context, id string, _ int64) error {

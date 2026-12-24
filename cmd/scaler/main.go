@@ -9,7 +9,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -17,17 +16,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 )
 
+// A route is one GitHub App installation, with its own webhook path.
 type route struct {
-	Provider       string           `json:"provider"`
 	Repositories   map[string]int64 `json:"repositories"`
 	Owners         []string         `json:"owners"`
 	InstallationID int64            `json:"installation_id"`
 	RunnerGroupID  int64            `json:"runner_group_id"`
-	InstanceURL    string           `json:"instance_url"`
 	SecretARN      string           `json:"secret_arn"`
 	Profiles       []string         `json:"profiles"`
 	DefaultProfile string           `json:"default_profile"`
@@ -46,19 +43,11 @@ func (r route) allows(repository string, id int64) bool {
 	return slices.Contains(r.Owners, owner)
 }
 
+// A profile is one runs-on label and the runner image it selects.
 type profile struct {
-	Name             string   `json:"-"`
-	MaxConcurrent    int      `json:"max_concurrent"`
-	Provider         string   `json:"provider"`
-	Labels           []string `json:"labels"`
-	ImageARN         string   `json:"image_arn"`
-	ImageVersion     string   `json:"image_version"`
-	IngressConnector string   `json:"ingress_connector"`
-	EgressConnector  string   `json:"egress_connector"`
-	LogGroup         string   `json:"log_group"`
-	ExecutionRole    string   `json:"execution_role"`
-	MaximumSeconds   int32    `json:"maximum_seconds"`
-	Image            string   `json:"image"` // runner image of the EC2 backend
+	Name   string   `json:"-"`
+	Labels []string `json:"labels"`
+	Image  string   `json:"image"`
 }
 
 type configuration struct {
@@ -68,25 +57,16 @@ type configuration struct {
 
 type app struct {
 	configuration
-	jobs     jobStore
-	microvms microvmClient
-	ec2      *ec2Pool // nil when jobs run in MicroVMs
-	secrets  secretReader
-	http     *http.Client
+	jobs    jobStore
+	ec2     ec2Pool
+	secrets secretReader
+	http    *http.Client
 
 	// jobStatus overrides the GitHub lookup in tests.
 	jobStatus func(context.Context, route, job) (string, error)
 	tokens    tokenCache
-
-	callbackMu    sync.Mutex
-	callbackSaved string
 	// queuedJobs overrides the GitHub listing of queued jobs in tests.
 	queuedJobs func(context.Context, route) ([]queuedJob, error)
-}
-
-type microvmClient interface {
-	RunMicrovm(context.Context, *lambdamicrovms.RunMicrovmInput, ...func(*lambdamicrovms.Options)) (*lambdamicrovms.RunMicrovmOutput, error)
-	TerminateMicrovm(context.Context, *lambdamicrovms.TerminateMicrovmInput, ...func(*lambdamicrovms.Options)) (*lambdamicrovms.TerminateMicrovmOutput, error)
 }
 
 type secretReader interface {
@@ -98,7 +78,6 @@ func main() {
 	if err := json.Unmarshal([]byte(os.Getenv("SCALER_CONFIG")), &settings); err != nil {
 		log.Fatal("invalid SCALER_CONFIG")
 	}
-	// The function URL is supplied by the webhook request, with host validation.
 	cfg, err := config.LoadDefaultConfig(context.Background())
 	if err != nil {
 		log.Fatal(err)
@@ -106,7 +85,7 @@ func main() {
 	server := &app{
 		configuration: settings,
 		jobs:          dynamoStore{client: dynamodb.NewFromConfig(cfg), table: os.Getenv("JOB_TABLE")},
-		microvms:      lambdamicrovms.NewFromConfig(cfg),
+		ec2:           ec2Pool{group: os.Getenv("EC2_RUNNER_GROUP"), client: autoscaling.NewFromConfig(cfg)},
 		secrets:       secretsmanager.NewFromConfig(cfg),
 		http: &http.Client{
 			Timeout: 8 * time.Second,
@@ -115,12 +94,9 @@ func main() {
 			},
 		},
 	}
-	if group := os.Getenv("EC2_RUNNER_GROUP"); group != "" {
-		server.ec2 = &ec2Pool{group: group, client: autoscaling.NewFromConfig(cfg)}
-		if os.Getenv("EC2_RUNNER_WORKER") == "true" {
-			lambda.Start(server.handleEC2Worker)
-			return
-		}
+	if os.Getenv("EC2_RUNNER_WORKER") == "true" {
+		lambda.Start(server.handleEC2Worker)
+		return
 	}
 	lambda.Start(server.handle)
 }
@@ -145,12 +121,6 @@ func (a *app) handle(ctx context.Context, payload json.RawMessage) (events.Lambd
 	}
 	if event.RequestContext.HTTP.Method != http.MethodPost {
 		return response(405), nil
-	}
-	switch event.RawPath {
-	case "/bootstrap":
-		return a.bootstrap(ctx, event.LambdaFunctionURLRequest), nil
-	case "/complete":
-		return a.complete(ctx, event.LambdaFunctionURLRequest), nil
 	}
 	name, found := strings.CutPrefix(event.RawPath, "/webhooks/")
 	if !found {
