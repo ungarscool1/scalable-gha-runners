@@ -7,7 +7,7 @@ locals {
   controllers = {
     scaler = {
       group_action  = "autoscaling:SetDesiredCapacity"
-      table_actions = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Scan"]
+      table_actions = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"]
     }
     worker = {
       group_action  = "autoscaling:TerminateInstanceInAutoScalingGroup"
@@ -126,7 +126,6 @@ resource "aws_lambda_function" "controller" {
       SCALER_CONFIG = jsonencode({
         routes = {
           for name, r in var.routes : name => {
-            provider        = "github"
             repositories    = r.repositories
             owners          = r.owners
             installation_id = r.installation_id
@@ -138,9 +137,8 @@ resource "aws_lambda_function" "controller" {
         }
         profiles = {
           for label, image in var.runner_images : label => {
-            provider = "github"
-            labels   = ["self-hosted", "linux", "arm64", label]
-            image    = image
+            labels = ["self-hosted", "linux", "arm64", label]
+            image  = image
           }
         }
       })

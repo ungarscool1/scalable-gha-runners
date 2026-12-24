@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,81 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-lambda-go/events"
 	"github.com/golang-jwt/jwt/v5"
-
-	"github.com/ungarscool1/scalable-gha-runners/internal/runnerapi"
 )
 
 type credentials struct {
 	WebhookSecret string `json:"webhook_secret"`
 	AppID         int64  `json:"app_id"`
 	PrivateKey    string `json:"private_key_pem"`
-	GiteaToken    string `json:"registration_token"`
-}
-
-type bootstrapConfig struct {
-	JITConfig   string   `json:"jit_config,omitempty"`
-	InstanceURL string   `json:"instance_url,omitempty"`
-	Token       string   `json:"token,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	Labels      []string `json:"labels,omitempty"`
-}
-
-func (a *app) bootstrap(ctx context.Context, req events.LambdaFunctionURLRequest) events.LambdaFunctionURLResponse {
-	var input runnerapi.Ticket
-	body, valid := requestBody(req, 1024)
-	if !valid || json.Unmarshal(body, &input) != nil || !code.MatchString(input.Job) || !code.MatchString(input.Value) {
-		return response(400)
-	}
-	j, err := a.jobs.get(ctx, input.Job)
-	if err != nil {
-		return failed("read launch request", err)
-	}
-	r, allowed := a.Routes[j.Route]
-	if !allowed || r.Provider != j.Profile.Provider || !r.allows(j.Repository, j.RepoID) || j.Claimed || j.LaunchBy <= time.Now().Unix() || !hmac.Equal([]byte(j.Ticket), []byte(input.Value)) {
-		return response(403)
-	}
-	secret, err := a.readSecret(ctx, r.SecretARN)
-	if err != nil {
-		return failed("bootstrap secret", err)
-	}
-	claimed, err := a.jobs.claim(ctx, j.ID, input.Value, time.Now().Unix())
-	if err != nil {
-		return failed("claim bootstrap ticket", err)
-	}
-	if !claimed {
-		return response(403)
-	}
-	runnerName := "microvm-" + j.ID[:24]
-	var cfg bootstrapConfig
-	switch r.Provider {
-	case "github":
-		cfg.JITConfig, err = a.githubJIT(ctx, r, secret, j, runnerName)
-	case "gitea":
-		if secret.GiteaToken == "" {
-			err = fmt.Errorf("missing Gitea registration token")
-		}
-		cfg = bootstrapConfig{
-			InstanceURL: r.InstanceURL,
-			Token:       secret.GiteaToken,
-			Name:        runnerName,
-			Labels:      j.Profile.Labels,
-		}
-	default:
-		err = fmt.Errorf("unknown provider")
-	}
-	if err != nil {
-		return failed("issue runner configuration", err)
-	}
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return failed("encode runner configuration", err)
-	}
-	result := response(200)
-	result.Headers["content-type"] = "application/json"
-	result.Body = string(raw)
-	return result
 }
 
 func (a *app) githubJIT(ctx context.Context, r route, secret credentials, j job, name string) (string, error) {

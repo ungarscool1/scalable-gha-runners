@@ -13,9 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
 )
 
-// The EC2 backend keeps the webhook, queue and backfill of the MicroVM one but
-// replaces RunMicrovm: the controller wakes an Auto Scaling group, and its
-// instance asks a second Lambda for jobs until the queue stays empty.
+// The controller wakes an Auto Scaling group, and its instance asks a second
+// Lambda for jobs until the queue stays empty.
 //
 // A launch request stays pending until GitHub no longer reports its job as
 // queued. A runner takes any matching job of its repository, so this is the
@@ -75,7 +74,7 @@ func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Respo
 	if err := a.ec2.checkInService(ctx, request.InstanceID); err != nil {
 		return ec2Response{}, err
 	}
-	reclaimed, err := a.interrupted(ctx, request.InstanceID)
+	reclaimed, err := a.jobs.interrupted(ctx, request.InstanceID)
 	if err != nil {
 		return ec2Response{}, err
 	}
@@ -92,7 +91,7 @@ func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Respo
 		if err != nil {
 			return ec2Response{}, err
 		}
-		jit, err := a.githubJIT(ctx, r, secret, j, "ec2-"+request.InstanceID+"-"+randomTicket()[:12])
+		jit, err := a.githubJIT(ctx, r, secret, j, "ec2-"+request.InstanceID+"-"+randomSuffix())
 		if err != nil {
 			return ec2Response{}, err
 		}

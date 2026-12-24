@@ -1,6 +1,6 @@
 # The CI publishes the image as ubuntu-<UBUNTU_VERSION> and ubuntu-latest.
 ARG UBUNTU_VERSION=24.04
-FROM ubuntu:${UBUNTU_VERSION} AS base
+FROM ubuntu:${UBUNTU_VERSION}
 ARG NODE_VERSION=24.15.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -25,11 +25,9 @@ RUN case "$(dpkg --print-architecture)" in amd64) arch=x64 ;; arm64) arch=arm64 
     && groupadd --system runner \
     && useradd --system --gid runner --groups docker --create-home --shell /bin/bash runner
 
-# Tools carried over from the previous self-hosted runner image. The MicroVM
-# root disk is 8 GiB whatever the memory tier, and jobs need most of it for
-# Docker layers, so the heavy and rarely used packages of the old image are
-# left out: the MySQL and PostgreSQL servers (use service containers), the JDK
-# and Maven, LLVM and clang, xvfb and Mercurial.
+# Heavy and rarely used packages are left out to keep the image quick to pull:
+# the MySQL and PostgreSQL servers (use service containers), the JDK and Maven,
+# LLVM and clang, xvfb and Mercurial.
 ARG GO_VERSION=1.26.2
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -68,11 +66,7 @@ RUN deb_arch="$(dpkg --print-architecture)" \
     && rm -rf /var/lib/apt/lists/* \
     && corepack enable pnpm yarn
 
-COPY entrypoint.sh job-started.sh sudo /usr/local/bin/
 WORKDIR /home/runner
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-
-FROM base AS github
 ARG GITHUB_RUNNER_VERSION=2.339.1
 ARG GITHUB_RUNNER_AMD64_SHA256=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
 ARG GITHUB_RUNNER_ARM64_SHA256=e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0
@@ -91,20 +85,5 @@ RUN case "$(dpkg --print-architecture)" in \
     && rm -rf /var/lib/apt/lists/* \
     && chown -R runner:runner /home/runner
 
-FROM base AS gitea
-ARG GITEA_RUNNER_VERSION=6.2.1
-ARG GITEA_RUNNER_AMD64_SHA256=33bc8cbfa9ae8f509f82c9a998000d041bb6e6d735dc444955739321957e297a
-ARG GITEA_RUNNER_ARM64_SHA256=fa221a0a64e56acabec12f6c1037509e9b4501f5d2709a4cf5cb882005e4a0ce
-
-RUN deb_arch="$(dpkg --print-architecture)" \
-    && case "${deb_arch}" in \
-      amd64) checksum="${GITEA_RUNNER_AMD64_SHA256}" ;; \
-      arm64) checksum="${GITEA_RUNNER_ARM64_SHA256}" ;; \
-      *) exit 1 ;; \
-    esac \
-    && archive="gitea-runner-${GITEA_RUNNER_VERSION}-linux-${deb_arch}.xz" \
-    && curl -fsSL "https://gitea.com/gitea/runner/releases/download/v${GITEA_RUNNER_VERSION}/${archive}" -o "/tmp/${archive}" \
-    && echo "${checksum}  /tmp/${archive}" | sha256sum -c - \
-    && xz -dc "/tmp/${archive}" > /usr/local/bin/gitea-runner \
-    && rm "/tmp/${archive}" \
-    && chmod 0755 /usr/local/bin/gitea-runner
+COPY entrypoint.sh job-started.sh sudo /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

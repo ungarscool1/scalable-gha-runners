@@ -1,22 +1,14 @@
 package main
 
-import (
-	"context"
-	"testing"
-)
+import "testing"
 
 func TestPlanBackfill(t *testing.T) {
 	queued := []queuedJob{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}}
-	for _, tc := range []struct{ capacity, limit, want int }{
-		{0, 8, 4}, {1, 8, 3}, {4, 8, 0}, {9, 8, 0}, {0, 2, 2},
-	} {
-		if got := len(planBackfill(queued, tc.capacity, tc.limit)); got != tc.want {
-			t.Errorf("capacity %d limit %d: got %d, want %d", tc.capacity, tc.limit, got, tc.want)
-		}
+	got := planBackfill(queued, map[int64]bool{1: true, 3: true, 9: true}, 8)
+	if len(got) != 2 || got[0].ID != 2 || got[1].ID != 4 {
+		t.Errorf("planned %v, want the jobs without a request", got)
 	}
-	if planBackfill(nil, 0, 8) != nil {
-		t.Error("an empty queue needs no runner")
+	if got := planBackfill(queued, nil, 3); len(got) != 3 {
+		t.Errorf("limit ignored: %v", got)
 	}
 }
-
-func (s recordJobs) rememberCallback(context.Context, string) error { return nil }
