@@ -100,7 +100,7 @@ func (a *app) githubDo(ctx context.Context, method, token, path string, input, o
 	}
 	defer res.Body.Close()
 	if res.StatusCode != want {
-		return &githubError{Status: res.StatusCode, Path: path}
+		return &githubError{Status: res.StatusCode, Path: path, RateLimited: rateLimited(res)}
 	}
 	if output == nil {
 		return nil
@@ -109,11 +109,21 @@ func (a *app) githubDo(ctx context.Context, method, token, path string, input, o
 }
 
 type githubError struct {
-	Status int
-	Path   string
+	Status      int
+	Path        string
+	RateLimited bool
+}
+
+// rateLimited tells a rate limit from a missing permission: GitHub may answer 403 for both.
+func rateLimited(res *http.Response) bool {
+	return res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusForbidden &&
+		(res.Header.Get("X-RateLimit-Remaining") == "0" || res.Header.Get("Retry-After") != "")
 }
 
 func (e *githubError) Error() string {
+	if e.RateLimited {
+		return fmt.Sprintf("GitHub rate limit reached: HTTP %d for %s", e.Status, e.Path)
+	}
 	return fmt.Sprintf("GitHub returned HTTP %d for %s", e.Status, e.Path)
 }
 

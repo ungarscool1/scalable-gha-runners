@@ -2,15 +2,16 @@ locals {
   group_name = "${var.name}-runners"
   group_arn  = "arn:${data.aws_partition.current.partition}:autoscaling:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.group_name}"
 
-  # The scaler reads the queued jobs from GitHub and wakes the group. The worker
-  # answers the instance, which reaches it with its IAM role only.
+  # The scaler reads the queued jobs from GitHub, wakes the group and replaces a
+  # silent instance. The worker answers the instance, which reaches it with its
+  # IAM role only.
   controllers = {
     scaler = {
-      group_action  = "autoscaling:SetDesiredCapacity"
+      group_actions = ["autoscaling:SetDesiredCapacity", "autoscaling:TerminateInstanceInAutoScalingGroup"]
       table_actions = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"]
     }
     worker = {
-      group_action  = "autoscaling:TerminateInstanceInAutoScalingGroup"
+      group_actions = ["autoscaling:TerminateInstanceInAutoScalingGroup"]
       table_actions = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
     }
   }
@@ -96,7 +97,7 @@ resource "aws_iam_role_policy" "controller" {
       },
       {
         Effect   = "Allow"
-        Action   = each.value.group_action
+        Action   = each.value.group_actions
         Resource = local.group_arn
       },
       {

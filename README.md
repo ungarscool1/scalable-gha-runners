@@ -29,7 +29,12 @@ flowchart LR
 
 There is no webhook and no public URL. A job therefore waits up to one minute before it is seen, including when it depends on a job that has just finished. A failed read is made up for the next minute.
 
-Each read makes two GitHub calls per repository, plus one per active run. It stops at 40 repositories and 60 active runs per route: runs beyond that wait for others to finish. GitHub's limit is at least 5,000 calls per hour per installation.
+Each read makes two GitHub calls per repository, plus one per active run, and one more for each extra page of a long list. It covers at most 40 repositories and 60 active runs per route. Beyond that, successive reads take turns, so a job may wait a few more minutes before it is seen. A repository that returns an error does not stop the others, but a read ends early when GitHub's rate limit is reached. When GitHub is slow, a read serves the jobs it found in time, and the next one starts with another repository. The rate limit is at least 5,000 calls per hour per installation.
+
+### Failures
+
+- **The instance does not serve jobs**, for example because its setup failed. The scaler terminates it if it has not asked for a job 15 minutes after it was first seen, or if it was idle and has been silent for 10 minutes. If jobs wait, a new instance starts. An instance that was given a job is never terminated this way, because it makes no calls until the job ends.
+- **The runner of a job cannot start**, for example because its image cannot be pulled or the GitHub App lost a permission. The job is tried again after 1, 2, 4 minutes and so on, up to one hour, until GitHub cancels it after a day. In the meantime, other jobs are served, and the instance shuts down if there are none.
 
 ### Spot
 
@@ -92,4 +97,4 @@ terraform -chdir=terraform/ec2 init -backend=false
 terraform -chdir=terraform/ec2 validate
 ```
 
-If a job stays queued, check the CloudWatch log groups `/aws/lambda/<name>-scaler` and `/aws/lambda/<name>-worker`, then `journalctl -u gha-ec2-runner` on the instance.
+If a job stays queued, check the CloudWatch log groups `/aws/lambda/<name>-scaler` (`terminating`: a silent instance was replaced) and `/aws/lambda/<name>-worker` (`failed launch`: a runner could not start), then `journalctl -u gha-ec2-runner` on the instance.
