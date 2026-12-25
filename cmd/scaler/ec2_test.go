@@ -30,25 +30,35 @@ type queueStore struct {
 	reserved  []string
 	finished  int
 	reclaimed string
+	instances map[string]instance
+	retired   []string
 }
 
-func (s *queueStore) due(_ context.Context, phase string, _ int64) ([]job, error) {
-	if phase != pendingLaunch {
-		return nil, nil
+func (s *queueStore) due(_ context.Context, phase string, now int64) ([]job, error) {
+	var jobs []job
+	for _, j := range s.pending {
+		if phase == pendingLaunch && j.NextAttempt <= now {
+			jobs = append(jobs, j)
+		}
 	}
-	return s.pending, nil
+	return jobs, nil
 }
 func (s *queueStore) lease(context.Context, job, int64) (bool, error) { return true, nil }
-func (s *queueStore) waiting(context.Context) (map[int64]bool, error) {
-	known := map[int64]bool{}
+func (s *queueStore) waiting(context.Context) (map[int64]job, error) {
+	known := map[int64]job{}
 	for _, j := range s.pending {
-		known[j.JobID] = true
+		known[j.JobID] = j
 	}
 	return known, nil
 }
 
-func (s *queueStore) reserve(_ context.Context, id string, _ int64) error {
+func (s *queueStore) reserve(_ context.Context, id string, until int64) error {
 	s.reserved = append(s.reserved, id)
+	for i := range s.pending {
+		if s.pending[i].ID == id {
+			s.pending[i].NextAttempt = until
+		}
+	}
 	return nil
 }
 
@@ -63,16 +73,22 @@ func (s *queueStore) finishRerun(context.Context, string) error {
 }
 
 type scalingStub struct {
+	failure    error    // of DescribeAutoScalingGroups
+	others     []string // instances in service besides testInstance
 	desired    int32
 	resized    []int32
 	terminated []string
 }
 
 func (s *scalingStub) DescribeAutoScalingGroups(context.Context, *autoscaling.DescribeAutoScalingGroupsInput, ...func(*autoscaling.Options)) (*autoscaling.DescribeAutoScalingGroupsOutput, error) {
-	return &autoscaling.DescribeAutoScalingGroupsOutput{AutoScalingGroups: []types.AutoScalingGroup{{
-		DesiredCapacity: aws.Int32(s.desired), MaxSize: aws.Int32(3),
-		Instances: []types.Instance{{InstanceId: aws.String(testInstance), LifecycleState: types.LifecycleStateInService}},
-	}}}, nil
+	if s.failure != nil {
+		return nil, s.failure
+	}
+	group := types.AutoScalingGroup{DesiredCapacity: aws.Int32(s.desired), MaxSize: aws.Int32(3)}
+	for _, id := range append([]string{testInstance}, s.others...) {
+		group.Instances = append(group.Instances, types.Instance{InstanceId: aws.String(id), LifecycleState: types.LifecycleStateInService})
+	}
+	return &autoscaling.DescribeAutoScalingGroupsOutput{AutoScalingGroups: []types.AutoScalingGroup{group}}, nil
 }
 
 func (s *scalingStub) SetDesiredCapacity(_ context.Context, input *autoscaling.SetDesiredCapacityInput, _ ...func(*autoscaling.Options)) (*autoscaling.SetDesiredCapacityOutput, error) {
@@ -83,6 +99,9 @@ func (s *scalingStub) SetDesiredCapacity(_ context.Context, input *autoscaling.S
 
 func (s *scalingStub) TerminateInstanceInAutoScalingGroup(_ context.Context, input *autoscaling.TerminateInstanceInAutoScalingGroupInput, _ ...func(*autoscaling.Options)) (*autoscaling.TerminateInstanceInAutoScalingGroupOutput, error) {
 	s.terminated = append(s.terminated, aws.ToString(input.InstanceId))
+	if aws.ToBool(input.ShouldDecrementDesiredCapacity) {
+		s.desired = max(s.desired-1, 0)
+	}
 	return &autoscaling.TerminateInstanceInAutoScalingGroupOutput{}, nil
 }
 
@@ -96,6 +115,7 @@ func (s appSecret) GetSecretValue(context.Context, *secretsmanager.GetSecretValu
 // and with a 500 when there is none.
 type githubStub struct {
 	replies map[string]string
+	refused map[string]int // the status of the JIT configurations of a repository
 	labels  []string
 	reruns  int
 }
@@ -119,6 +139,10 @@ func (s *githubStub) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		s.labels = input.Labels
 		body = `{"encoded_jit_config":"jit"}`
+		repository := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/repos/"), "/actions/runners/generate-jitconfig")
+		if refused, ok := s.refused[repository]; ok {
+			status = refused
+		}
 	}
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
@@ -176,7 +200,7 @@ func TestEC2WorkerRunsTheImageOfTheLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != (ec2Response{Image: "registry/runner:ubuntu-24.04", JITConfig: "jit"}) {
+	if got != (ec2Response{Image: "registry/runner:ubuntu-24.04", JITConfig: "jit", RequestID: "lcp-ubuntu-24.04"}) {
 		t.Fatalf("unexpected response %+v", got)
 	}
 	if !slices.Equal(github.labels, []string{"self-hosted", "lcp-ubuntu-24.04"}) {
