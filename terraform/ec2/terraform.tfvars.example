@@ -1,7 +1,7 @@
 vpc_id            = "vpc-0123456789abcdef0"
 public_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0fedcba9876543210"]
 
-# Une entrée par label runs-on.
+# One entry per runs-on label.
 runner_images = {
   "lcp-ubuntu-latest" = "registry.example.com/library/github-runner:ubuntu-latest"
   "lcp-ubuntu-26.04"  = "registry.example.com/library/github-runner:ubuntu-26.04"
@@ -13,6 +13,6 @@ routes = {
     owners          = ["my-org"]
     installation_id = 34567890
     secret_arn      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:github-org-example"
-    default_label   = "lcp-ubuntu-latest" # sert aussi runs-on: self-hosted
+    default_label   = "lcp-ubuntu-latest" # also serves runs-on: self-hosted
   }
 }

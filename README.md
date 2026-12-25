@@ -1,90 +1,90 @@
-# Runners GitHub Actions sur EC2 Spot
+# GitHub Actions runners on EC2 Spot
 
-Une instance ARM64 démarre à la demande, exécute les jobs GitHub l’un après l’autre et s’éteint quand la file est vide. Le label `runs-on` choisit l’image du runner :
+An ARM64 instance starts on demand, runs GitHub jobs one after another and shuts down when the queue is empty. The `runs-on` label selects the runner image:
 
 ```yaml
 runs-on: lcp-ubuntu-latest # registry.example.com/library/github-runner:ubuntu-latest
 ```
 
-## Fonctionnement
+## How it works
 
 ```mermaid
 flowchart LR
-    EventBridge -->|chaque minute| Scaler["Lambda scaler"]
-    Scaler -->|jobs en file ?| GitHub
-    Scaler <--> DynamoDB["DynamoDB (file des jobs)"]
+    EventBridge -->|every minute| Scaler["Scaler Lambda"]
+    Scaler -->|queued jobs?| GitHub
+    Scaler <--> DynamoDB["DynamoDB (job queue)"]
     Scaler -->|0 → 1| ASG["Auto Scaling group"]
-    ASG --> EC2["Instance Spot"]
-    EC2 -->|job suivant ?| Worker["Lambda worker"]
+    ASG --> EC2["Spot instance"]
+    EC2 -->|next job?| Worker["Worker Lambda"]
     Worker <--> DynamoDB
-    EC2 -->|un conteneur par job| Image["Image du label"]
+    EC2 -->|one container per job| Image["Label's image"]
 ```
 
-1. Chaque minute, EventBridge appelle la Lambda scaler. Elle lit les jobs en file sur GitHub, les enregistre dans DynamoDB et passe l’Auto Scaling group à 1. La table ne garde que les jobs en attente : une demande est supprimée une fois son job pris.
-2. L’instance demande un job à la Lambda worker, que seul son rôle IAM peut appeler. Elle reçoit l’image et une configuration JIT GitHub.
-3. Elle lance un conteneur neuf, avec son propre daemon Docker. Conteneurs, réseaux et fichiers disparaissent avec le job.
-4. Après `idle_seconds` sans job (10 minutes par défaut), elle est supprimée. Seuls restent alors les coûts des Lambdas, de DynamoDB et des secrets.
+1. Every minute, EventBridge invokes the scaler Lambda. It reads the queued jobs from GitHub, records them in DynamoDB and sets the Auto Scaling group to 1. The table only keeps waiting jobs: a request is deleted once its job has been picked up.
+2. The instance asks the worker Lambda for a job; only the instance's IAM role can invoke it. It receives the image and a GitHub JIT configuration.
+3. It starts a fresh container with its own Docker daemon. Containers, networks and files disappear with the job.
+4. After `idle_seconds` without a job (10 minutes by default), the instance is terminated. The only remaining costs are then the Lambdas, DynamoDB and the secrets.
 
-**Un seul job tourne à la fois.** Tous les labels partagent le même Auto Scaling group, limité à une instance : les autres jobs attendent leur tour. Les images sont en ARM64 sur EC2, un workflow qui dépend de binaires x64 doit être adapté.
+**Only one job runs at a time.** All labels share the same Auto Scaling group, which is limited to one instance: other jobs wait their turn. The images are ARM64 on EC2, so a workflow that depends on x64 binaries must be adapted.
 
-Il n’y a ni webhook ni URL publique. Un job attend donc jusqu’à une minute avant d’être vu, y compris quand il dépend d’un job qui vient de finir. Une lecture ratée est rattrapée à la minute suivante.
+There is no webhook and no public URL. A job therefore waits up to one minute before it is seen, including when it depends on a job that has just finished. A failed read is made up for the next minute.
 
-Chaque lecture fait deux appels à GitHub par dépôt, plus un par run actif. Elle s’arrête à 40 dépôts et 60 runs actifs par route : les runs au-delà attendent que d’autres se terminent. La limite de GitHub est d’au moins 5 000 appels par heure et par installation.
+Each read makes two GitHub calls per repository, plus one per active run. It stops at 40 repositories and 60 active runs per route: runs beyond that wait for others to finish. GitHub's limit is at least 5,000 calls per hour per installation.
 
 ### Spot
 
-L’instance a 2 vCPU et 4 ou 8 Gio de mémoire selon le type obtenu parmi `instance_types`. AWS peut la reprendre avec deux minutes de préavis. Le contrôleur demande alors à GitHub de relancer le job, ce qui démarre une nouvelle instance :
+The instance has 2 vCPUs and 4 or 8 GiB of memory, depending on which of the `instance_types` is obtained. AWS can reclaim it with two minutes' notice. The controller then asks GitHub to rerun the job, which starts a new instance:
 
-- le job repart du début, dès que les autres jobs du même run sont terminés (GitHub refuse avant) ;
-- il est relancé jusqu’à la troisième tentative, puis laissé en échec.
+- the job starts over from the beginning, as soon as the other jobs in the same run have finished (GitHub refuses before that);
+- it is rerun up to the third attempt, then left as failed.
 
-Un job qui déploie ou publie peut donc s’exécuter deux fois. Régler `spot = false` si ce n’est pas acceptable.
+A job that deploys or publishes can therefore run twice. Set `spot = false` if that is not acceptable.
 
-### Sécurité
+### Security
 
-Le daemon Docker de l’instance est rootless : un job est root dans son conteneur, mais pas sur l’instance, et n’atteint pas les identifiants AWS de celle-ci. L’instance sert toutefois plusieurs jobs à la suite. Ne pas y exécuter les workflows de forks inconnus.
+The instance's Docker daemon is rootless: a job is root in its container, but not on the instance, and cannot reach the instance's AWS credentials. However, the instance serves several jobs in succession. Do not run workflows from unknown forks on it.
 
 ## Images
 
-[La CI](.github/workflows/publish-github-runner.yml) construit [`runners/Dockerfile`](runners/Dockerfile) pour amd64 et arm64 à chaque changement de `runners/` sur `main`, puis publie :
+[CI](.github/workflows/publish-github-runner.yml) builds [`runners/Dockerfile`](runners/Dockerfile) for amd64 and arm64 on every change to `runners/` on `main`, then publishes:
 
-- `ubuntu-24.04` ;
-- `ubuntu-26.04` et `ubuntu-latest`, qui sont la même image.
+- `ubuntu-24.04`;
+- `ubuntu-26.04` and `ubuntu-latest`, which are the same image.
 
-L’instance vérifie le tag avant chaque job : une image publiée sert dès le job suivant. Les outils installés sont les mêmes, mais les versions des paquets Ubuntu diffèrent.
+The instance checks the tag before each job: a published image is used from the next job onwards. The installed tools are the same, but the Ubuntu package versions differ.
 
-Secrets requis : `DOCKER_REGISTRY_REGISTRY`, `DOCKER_REGISTRY_REPOSITORY`, `DOCKER_REGISTRY_USERNAME` et `DOCKER_REGISTRY_PASSWORD`. Le registre doit autoriser le `pull` anonyme.
+Required secrets: `DOCKER_REGISTRY_REGISTRY`, `DOCKER_REGISTRY_REPOSITORY`, `DOCKER_REGISTRY_USERNAME` and `DOCKER_REGISTRY_PASSWORD`. The registry must allow anonymous `pull`.
 
-## Configurer la GitHub App
+## Configure the GitHub App
 
-- Permissions de dépôt : **Actions: Read and write** et **Administration: Read and write**.
-- Webhook : inutile, décocher **Active**.
+- Repository permissions: **Actions: Read and write** and **Administration: Read and write**.
+- Webhook: not needed, uncheck **Active**.
 
-Le secret Secrets Manager contient, en JSON, `app_id` (numérique) et `private_key_pem`.
+The Secrets Manager secret contains, as JSON, `app_id` (numeric) and `private_key_pem`.
 
-Déclarer une route par App dans `routes`, avec l’ID d’installation et `owners` (tous les dépôts d’un compte) ou `repositories` (nom en minuscules et ID). `default_label` sert aussi les jobs qui ne nomment aucun label de `runner_images`, comme un simple `runs-on: self-hosted`.
+Declare one route per App in `routes`, with the installation ID and either `owners` (all of an account's repositories) or `repositories` (lowercase name and ID). `default_label` also serves jobs that do not name any label from `runner_images`, such as a plain `runs-on: self-hosted`.
 
-## Déployer
+## Deploy
 
-Prérequis : Go 1.26+, Terraform 1.6+, des identifiants AWS et un secret par route, dans la même région.
+Prerequisites: Go 1.26+, Terraform 1.6+, AWS credentials and one secret per route, in the same region.
 
 ```sh
 export AWS_REGION=us-east-1
 
-# La Lambda : Terraform envoie ce binaire dans un zip.
+# The Lambda: Terraform uploads this binary in a zip.
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
   -tags lambda.norpc -ldflags="-s -w" -o build/bootstrap ./cmd/scaler
 
 cp terraform/ec2/terraform.tfvars.example terraform/ec2/terraform.tfvars
-# Renseigner le réseau, les images et les routes.
+# Fill in the network, images and routes.
 terraform -chdir=terraform/ec2 init
 terraform -chdir=terraform/ec2 plan -out=scaler.tfplan
 terraform -chdir=terraform/ec2 apply scaler.tfplan
 ```
 
-Pour mettre à jour la Lambda, relancer `go build` puis appliquer Terraform. Pour ajouter un label, ajouter une ligne à `runner_images` puis appliquer Terraform.
+To update the Lambda, rerun `go build`, then apply Terraform. To add a label, add a line to `runner_images`, then apply Terraform.
 
-## Vérifier
+## Verify
 
 ```sh
 go test ./...
@@ -92,4 +92,4 @@ terraform -chdir=terraform/ec2 init -backend=false
 terraform -chdir=terraform/ec2 validate
 ```
 
-Si un job reste en file, consulter les groupes CloudWatch `/aws/lambda/<name>-scaler` et `/aws/lambda/<name>-worker`, puis `journalctl -u gha-ec2-runner` sur l’instance.
+If a job stays queued, check the CloudWatch log groups `/aws/lambda/<name>-scaler` and `/aws/lambda/<name>-worker`, then `journalctl -u gha-ec2-runner` on the instance.
