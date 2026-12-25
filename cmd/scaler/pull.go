@@ -91,17 +91,15 @@ func (a *app) pullRoute(ctx context.Context, name string, r route, known map[int
 		}
 		now := time.Now()
 		created, err := a.jobs.create(ctx, job{
-			// The minute lets a later pull ask again for a job whose request
-			// was dropped by mistake.
-			ID:          digest(fmt.Sprintf("%s/%d/%d/%d/%d", name, j.RepoID, j.ID, j.Attempt, now.Unix()/60)),
+			ID:          fmt.Sprintf("%s/%d", name, j.ID),
 			Route:       name,
 			RepoID:      j.RepoID,
 			Repository:  j.Repository,
 			JobID:       j.ID,
-			Profile:     p,
+			Profile:     p.Name,
 			Pending:     pendingLaunch,
 			NextAttempt: now.Unix(),
-			Expires:     now.Add(7 * 24 * time.Hour).Unix(),
+			Expires:     now.Add(retention).Unix(),
 		})
 		if err != nil {
 			return queued, errors.Join(failed, err)

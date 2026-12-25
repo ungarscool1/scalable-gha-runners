@@ -46,7 +46,7 @@ func TestPullQueuesJobsAndWakesTheGroup(t *testing.T) {
 	if len(store.created) != 2 || store.created[0].JobID != 21 || store.created[1].JobID != 23 || group.woken != 1 {
 		t.Fatalf("queued %+v, woken %d times", store.created, group.woken)
 	}
-	if j := store.created[1]; j.Profile.Image != "registry/runner:ubuntu-24.04" || j.Repository != "lcp/app" || j.RepoID != 1 || j.Pending != pendingLaunch {
+	if j := store.created[1]; j.ID != "lcp/23" || j.Profile != "lcp-ubuntu-24.04" || j.Repository != "lcp/app" || j.RepoID != 1 || j.Pending != pendingLaunch {
 		t.Fatalf("unexpected request %+v", j)
 	}
 
@@ -106,11 +106,11 @@ func TestSpotInterruptionRunsTheJobAgain(t *testing.T) {
 		{"job lost", `{"status":"completed","conclusion":"cancelled"}`, `{"status":"completed","run_attempt":1}`, 1, 1, 1},
 	} {
 		github.replies[jobPath], github.replies[runPath] = test.job, test.run
-		github.reruns, store.finished = 0, nil
+		github.reruns, store.finished = 0, 0
 		j := store.created[0]
 		j.Attempt = test.attempt
-		if err := a.rerun(ctx, j); err != nil || github.reruns != test.reruns || len(store.finished) != test.finished {
-			t.Errorf("%s: err=%v reruns=%d finished=%d", test.name, err, github.reruns, len(store.finished))
+		if err := a.rerun(ctx, j); err != nil || github.reruns != test.reruns || store.finished != test.finished {
+			t.Errorf("%s: err=%v reruns=%d finished=%d", test.name, err, github.reruns, store.finished)
 		}
 	}
 

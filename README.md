@@ -20,7 +20,7 @@ flowchart LR
     EC2 -->|un conteneur par job| Image["Image du label"]
 ```
 
-1. Chaque minute, EventBridge appelle la Lambda scaler. Elle lit les jobs en file sur GitHub, les enregistre dans DynamoDB et passe l’Auto Scaling group à 1.
+1. Chaque minute, EventBridge appelle la Lambda scaler. Elle lit les jobs en file sur GitHub, les enregistre dans DynamoDB et passe l’Auto Scaling group à 1. La table ne garde que les jobs en attente : une demande est supprimée une fois son job pris.
 2. L’instance demande un job à la Lambda worker, que seul son rôle IAM peut appeler. Elle reçoit l’image et une configuration JIT GitHub.
 3. Elle lance un conteneur neuf, avec son propre daemon Docker. Conteneurs, réseaux et fichiers disparaissent avec le job.
 4. Après `idle_seconds` sans job (10 minutes par défaut), elle est supprimée. Seuls restent alors les coûts des Lambdas, de DynamoDB et des secrets.

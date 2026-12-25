@@ -22,7 +22,7 @@ type credentials struct {
 	PrivateKey string `json:"private_key_pem"`
 }
 
-func (a *app) githubJIT(ctx context.Context, r route, secret credentials, j job, name string) (string, error) {
+func (a *app) githubJIT(ctx context.Context, r route, secret credentials, j job, labels []string, name string) (string, error) {
 	appToken, err := appJWT(secret)
 	if err != nil {
 		return "", err
@@ -51,7 +51,7 @@ func (a *app) githubJIT(ctx context.Context, r route, secret credentials, j job,
 		Name   string   `json:"name"`
 		Group  int64    `json:"runner_group_id"`
 		Labels []string `json:"labels"`
-	}{name, r.RunnerGroupID, j.Profile.Labels}
+	}{name, r.RunnerGroupID, labels}
 	if err := a.githubPost(ctx, installation.Token, path, jitRequest, &result); err != nil {
 		return "", err
 	}

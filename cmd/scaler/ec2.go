@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -88,12 +87,13 @@ func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Respo
 		if err != nil {
 			return ec2Response{}, err
 		}
-		jit, err := a.githubJIT(ctx, r, secret, j, "ec2-"+request.InstanceID+"-"+randomSuffix())
+		p := a.Profiles[j.Profile]
+		jit, err := a.githubJIT(ctx, r, secret, j, p.Labels, "ec2-"+request.InstanceID+"-"+randomSuffix())
 		if err != nil {
 			return ec2Response{}, err
 		}
-		log.Printf("%s runs %s for %s", request.InstanceID, j.Profile.Name, j.Repository)
-		return ec2Response{Image: j.Profile.Image, JITConfig: jit}, nil
+		log.Printf("%s runs %s for %s", request.InstanceID, j.Profile, j.Repository)
+		return ec2Response{Image: p.Image, JITConfig: jit}, nil
 	}
 	if request.Action == ec2Next && !reclaimed {
 		return ec2Response{}, nil
@@ -143,7 +143,8 @@ func (a *app) nextEC2Job(ctx context.Context) (job, bool, error) {
 			continue
 		}
 		status := "gone"
-		if r, ok := a.Routes[j.Route]; ok {
+		r, routed := a.Routes[j.Route]
+		if _, ok := a.Profiles[j.Profile]; ok && routed {
 			if status, err = a.githubJobStatus(ctx, r, j); err != nil {
 				failures = errors.Join(failures, err)
 				continue
@@ -153,17 +154,12 @@ func (a *app) nextEC2Job(ctx context.Context) (job, bool, error) {
 		case "queued":
 			return j, true, nil
 		case "in_progress", "completed", "cancelled", "gone":
-			if err := a.jobs.finish(ctx, j.ID, pendingLaunch); err != nil {
+			if err := a.jobs.drop(ctx, j.ID); err != nil {
 				return job{}, false, err
 			}
 		}
 	}
 	return job{}, false, failures
-}
-
-func digest(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:])
 }
 
 func randomSuffix() string {
