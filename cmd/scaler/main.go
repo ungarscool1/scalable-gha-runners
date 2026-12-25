@@ -112,6 +112,7 @@ func (a *app) handle(ctx context.Context, event events.CloudWatchEvent) error {
 		if err := json.Unmarshal(event.Detail, &detail); err != nil {
 			return err
 		}
+		log.Printf("AWS reclaims the Spot instance %s in two minutes", detail.InstanceID)
 		if err := a.jobs.recordInterruption(ctx, detail.InstanceID, time.Now().Unix()); err != nil {
 			return err
 		}
