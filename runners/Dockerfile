@@ -1,7 +1,7 @@
 # The CI builds this file for Ubuntu 24.04 and 26.04.
 ARG UBUNTU_VERSION=26.04
 FROM ubuntu:${UBUNTU_VERSION}
-ARG NODE_VERSION=24.15.0
+ARG NODE_VERSION=26.15.1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git gosu jq openssh-client unzip xz-utils zip \
@@ -28,7 +28,9 @@ RUN case "$(dpkg --print-architecture)" in amd64) arch=x64 ;; arm64) arch=arm64 
 # Heavy and rarely used packages are left out to keep the image quick to pull:
 # the MySQL and PostgreSQL servers (use service containers), the JDK and Maven,
 # LLVM and clang, xvfb and Mercurial.
-ARG GO_VERSION=1.26.2
+ARG GO_VERSION=1.27.5
+# Node.js no longer includes Corepack since version 25.
+ARG COREPACK_VERSION=0.37.0
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       apt-transport-https gpg gnupg2 tar gzip \
@@ -64,7 +66,9 @@ RUN deb_arch="$(dpkg --print-architecture)" \
     && echo "deb [signed-by=/usr/share/keyrings/helm.gpg] https://packages.buildkite.com/helm-linux/helm-debian/any/ any main" > /etc/apt/sources.list.d/helm-stable-debian.list \
     && apt-get update && apt-get install -y --no-install-recommends helm \
     && rm -rf /var/lib/apt/lists/* \
-    && corepack enable pnpm yarn
+    && npm install --global "corepack@${COREPACK_VERSION}" \
+    && corepack enable pnpm yarn \
+    && npm cache clean --force
 
 WORKDIR /home/runner
 ARG GITHUB_RUNNER_VERSION=2.339.1
