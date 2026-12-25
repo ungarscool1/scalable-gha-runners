@@ -66,6 +66,17 @@ variable "instance_types" {
   }
 }
 
+variable "max_instances" {
+  type        = number
+  default     = 1
+  description = "Number of jobs that may run at the same time, each on its own instance."
+
+  validation {
+    condition     = var.max_instances >= 1 && floor(var.max_instances) == var.max_instances
+    error_message = "Use a whole number of at least 1."
+  }
+}
+
 variable "spot" {
   type        = bool
   default     = true

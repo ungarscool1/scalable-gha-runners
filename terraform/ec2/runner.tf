@@ -118,9 +118,12 @@ resource "aws_launch_template" "runner" {
 resource "aws_autoscaling_group" "runner" {
   name                = local.group_name
   min_size            = 0
-  max_size            = 1
+  max_size            = var.max_instances
   desired_capacity    = 0
   vpc_zone_identifier = var.public_subnet_ids
+
+  # Balancing the zones would stop instances that run a job.
+  suspended_processes = ["AZRebalance"]
 
   mixed_instances_policy {
     instances_distribution {
@@ -141,7 +144,7 @@ resource "aws_autoscaling_group" "runner" {
     }
   }
 
-  # The controller sets the capacity.
+  # The controller raises the capacity, and idle instances lower it.
   lifecycle {
     ignore_changes = [desired_capacity]
   }

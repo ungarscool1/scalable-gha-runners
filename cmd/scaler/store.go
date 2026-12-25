@@ -34,6 +34,7 @@ type job struct {
 type jobStore interface {
 	create(context.Context, job) (bool, error)
 	lease(context.Context, job, int64) (bool, error)
+	reserve(context.Context, string, int64) error
 	drop(context.Context, string) error
 	finishRerun(context.Context, string) error
 	due(context.Context, string, int64) ([]job, error)
@@ -73,6 +74,19 @@ func (s dynamoStore) lease(ctx context.Context, j job, now int64) (bool, error) 
 		},
 	})
 	return conditional(err)
+}
+
+// reserve keeps a leased request from other instances until the given time.
+func (s dynamoStore) reserve(ctx context.Context, id string, until int64) error {
+	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 &s.table,
+		Key:                       jobKey(id),
+		ConditionExpression:       aws.String("pending = :phase"),
+		UpdateExpression:          aws.String("SET next_attempt = :until"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":phase": stringValue(pendingLaunch), ":until": number(until)},
+	})
+	_, err = conditional(err)
+	return err
 }
 
 // drop deletes the request of a job that no longer needs a runner.
@@ -134,7 +148,7 @@ func conditional(err error) (bool, error) {
 	return err == nil, err
 }
 
-// waiting returns the GitHub IDs of all jobs that wait for the instance.
+// waiting returns the GitHub IDs of all jobs that wait for an instance.
 func (s dynamoStore) waiting(ctx context.Context) (map[int64]bool, error) {
 	ids := map[int64]bool{}
 	pages := dynamodb.NewQueryPaginator(s.client, &dynamodb.QueryInput{
