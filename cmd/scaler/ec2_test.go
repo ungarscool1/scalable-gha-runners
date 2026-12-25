@@ -27,6 +27,7 @@ type queueStore struct {
 	pending   []job
 	created   []job
 	dropped   []string
+	reserved  []string
 	finished  int
 	reclaimed string
 }
@@ -46,6 +47,11 @@ func (s *queueStore) waiting(context.Context) (map[int64]bool, error) {
 	return known, nil
 }
 
+func (s *queueStore) reserve(_ context.Context, id string, _ int64) error {
+	s.reserved = append(s.reserved, id)
+	return nil
+}
+
 func (s *queueStore) drop(_ context.Context, id string) error {
 	s.dropped = append(s.dropped, id)
 	return nil
@@ -57,18 +63,21 @@ func (s *queueStore) finishRerun(context.Context, string) error {
 }
 
 type scalingStub struct {
-	woken      int
+	desired    int32
+	resized    []int32
 	terminated []string
 }
 
 func (s *scalingStub) DescribeAutoScalingGroups(context.Context, *autoscaling.DescribeAutoScalingGroupsInput, ...func(*autoscaling.Options)) (*autoscaling.DescribeAutoScalingGroupsOutput, error) {
 	return &autoscaling.DescribeAutoScalingGroupsOutput{AutoScalingGroups: []types.AutoScalingGroup{{
+		DesiredCapacity: aws.Int32(s.desired), MaxSize: aws.Int32(3),
 		Instances: []types.Instance{{InstanceId: aws.String(testInstance), LifecycleState: types.LifecycleStateInService}},
 	}}}, nil
 }
 
-func (s *scalingStub) SetDesiredCapacity(context.Context, *autoscaling.SetDesiredCapacityInput, ...func(*autoscaling.Options)) (*autoscaling.SetDesiredCapacityOutput, error) {
-	s.woken++
+func (s *scalingStub) SetDesiredCapacity(_ context.Context, input *autoscaling.SetDesiredCapacityInput, _ ...func(*autoscaling.Options)) (*autoscaling.SetDesiredCapacityOutput, error) {
+	s.desired = aws.ToInt32(input.DesiredCapacity)
+	s.resized = append(s.resized, s.desired)
 	return &autoscaling.SetDesiredCapacityOutput{}, nil
 }
 
@@ -174,8 +183,8 @@ func TestEC2WorkerRunsTheImageOfTheLabel(t *testing.T) {
 		t.Fatalf("runner registered with labels %v", github.labels)
 	}
 	// The served job stays pending until GitHub reports that it started.
-	if !slices.Equal(store.dropped, []string{"removed-label", "lcp-ubuntu-latest"}) || len(group.terminated) != 0 {
-		t.Fatalf("dropped %v, terminated %v", store.dropped, group.terminated)
+	if !slices.Equal(store.dropped, []string{"removed-label", "lcp-ubuntu-latest"}) || !slices.Equal(store.reserved, []string{"lcp-ubuntu-24.04"}) || len(group.terminated) != 0 {
+		t.Fatalf("dropped %v, reserved %v, terminated %v", store.dropped, store.reserved, group.terminated)
 	}
 }
 
@@ -198,6 +207,28 @@ func TestEC2WorkerDrainsOnlyAnEmptyQueue(t *testing.T) {
 	}
 	if got, err := a.handleEC2Worker(ctx, drain); err != nil || !got.Draining || !slices.Equal(group.terminated, []string{testInstance}) {
 		t.Fatalf("empty queue did not drain: %+v err=%v", got, err)
+	}
+}
+
+func TestGroupGrowsWithTheJobs(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		jobs          int
+		desired, want int32
+	}{
+		{"one job starts one instance", 1, 0, 1},
+		{"one instance per job", 2, 1, 2},
+		{"never above the maximum", 273, 1, 3},
+		{"enough instances", 2, 2, 2},
+		{"never lowered while instances may be busy", 1, 3, 3},
+	} {
+		group := &scalingStub{desired: test.desired}
+		if err := (ec2Pool{group: "runners", client: group}).grow(context.Background(), test.jobs); err != nil {
+			t.Fatal(err)
+		}
+		if group.desired != test.want || (test.want == test.desired && len(group.resized) != 0) {
+			t.Errorf("%s: capacity %d after %v, want %d", test.name, group.desired, group.resized, test.want)
+		}
 	}
 }
 

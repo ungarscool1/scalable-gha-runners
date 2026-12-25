@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -22,7 +23,7 @@ func scheduled(t *testing.T, a *app) {
 	}
 }
 
-func TestPullQueuesJobsAndWakesTheGroup(t *testing.T) {
+func TestPullQueuesJobsAndGrowsTheGroup(t *testing.T) {
 	a, store, group, github := ec2TestApp(t, nil)
 	// The stub has no reply for the last two repositories, which must be skipped.
 	github.replies[repositories] = `{"repositories":[
@@ -30,8 +31,8 @@ func TestPullQueuesJobsAndWakesTheGroup(t *testing.T) {
 	github.replies[queuedRuns] = `{"workflow_runs":[]}`
 	github.replies[activeRuns] = `{"workflow_runs":[]}`
 	scheduled(t, a)
-	if group.woken != 0 || len(store.created) != 0 {
-		t.Fatalf("woken %d times for %v without a job", group.woken, store.created)
+	if len(group.resized) != 0 || len(store.created) != 0 {
+		t.Fatalf("resized to %v for %v without a job", group.resized, store.created)
 	}
 
 	// The run is listed twice when its status changes between the requests.
@@ -42,26 +43,29 @@ func TestPullQueuesJobsAndWakesTheGroup(t *testing.T) {
 		{"id":21,"run_id":7,"run_attempt":1,"status":"queued","labels":["self-hosted","lcp-ubuntu-latest"]},
 		{"id":22,"run_id":7,"run_attempt":1,"status":"queued","labels":["ubuntu-latest"]},
 		{"id":20,"run_id":7,"run_attempt":1,"status":"in_progress","labels":["lcp-ubuntu-latest"],"runner_name":"ec2-` + testInstance + `-0123456789ab"}]}`
+	group.desired = 1 // runs job 20
 	scheduled(t, a)
-	if len(store.created) != 2 || store.created[0].JobID != 21 || store.created[1].JobID != 23 || group.woken != 1 {
-		t.Fatalf("queued %+v, woken %d times", store.created, group.woken)
+	if len(store.created) != 2 || store.created[0].JobID != 21 || store.created[1].JobID != 23 || !slices.Equal(group.resized, []int32{3}) {
+		t.Fatalf("queued %+v, resized to %v", store.created, group.resized)
 	}
 	if j := store.created[1]; j.ID != "lcp/23" || j.Profile != "lcp-ubuntu-24.04" || j.Repository != "lcp/app" || j.RepoID != 1 || j.Pending != pendingLaunch {
 		t.Fatalf("unexpected request %+v", j)
 	}
 
-	// Known jobs are not queued again, but still wake a missing instance.
+	// Known jobs are not queued again, but still replace a missing instance.
 	store.pending = store.created
+	group.desired = 2
 	scheduled(t, a)
-	if len(store.created) != 2 || group.woken != 2 {
-		t.Fatalf("queued %d requests, woken %d times", len(store.created), group.woken)
+	if len(store.created) != 2 || group.desired != 3 {
+		t.Fatalf("queued %d requests, capacity %d", len(store.created), group.desired)
 	}
 
 	// Jobs read before a GitHub failure are still served.
 	delete(github.replies, activeRuns)
+	group.desired = 0
 	scheduled(t, a)
-	if group.woken != 3 {
-		t.Fatalf("a partial failure must not stop the wake-up: woken %d times", group.woken)
+	if group.desired != 3 {
+		t.Fatalf("a partial failure must not stop the start: capacity %d", group.desired)
 	}
 }
 

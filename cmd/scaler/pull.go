@@ -34,7 +34,7 @@ type githubJob struct {
 }
 
 // pull reads the active workflow runs of every route. It queues the jobs that
-// wait for a runner, wakes the instance for them, and plans the re-run of the
+// wait for a runner, starts instances for them, and plans the re-run of the
 // jobs that a reclaimed instance is about to lose.
 func (a *app) pull(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, pullTimeout)
@@ -47,14 +47,16 @@ func (a *app) pull(ctx context.Context) error {
 		wg     sync.WaitGroup
 		mu     sync.Mutex
 		queued int
+		active int
 		failed error
 	)
 	for name, r := range a.Routes {
 		wg.Go(func() {
-			count, err := a.pullRoute(ctx, name, r, known)
+			waiting, running, err := a.pullRoute(ctx, name, r, known)
 			mu.Lock()
 			defer mu.Unlock()
-			queued += count
+			queued += waiting
+			active += running
 			if err != nil {
 				failed = errors.Join(failed, fmt.Errorf("route %s: %w", name, err))
 			}
@@ -62,20 +64,24 @@ func (a *app) pull(ctx context.Context) error {
 	}
 	wg.Wait()
 	if queued > 0 {
-		failed = errors.Join(failed, a.wakeEC2(ctx))
+		failed = errors.Join(failed, a.ec2.grow(ctx, queued+active))
 	}
 	return failed
 }
 
-// pullRoute returns the number of jobs that wait for the instance. When GitHub
-// fails halfway, the jobs already read are still served.
-func (a *app) pullRoute(ctx context.Context, name string, r route, known map[int64]bool) (int, error) {
+// pullRoute returns the number of jobs that wait for an instance and the number
+// that run on one. When GitHub fails halfway, the jobs already read are still
+// served.
+func (a *app) pullRoute(ctx context.Context, name string, r route, known map[int64]bool) (queued, running int, failed error) {
 	jobs, failed := a.listJobs(ctx, r)
 	// The oldest jobs come first when there are more than one pull may add.
 	slices.SortFunc(jobs, func(x, y githubJob) int { return cmp.Compare(x.ID, y.ID) })
-	queued, added := 0, 0
+	added := 0
 	for _, j := range jobs {
 		if j.Status != "queued" {
+			if j.Status == "in_progress" && ec2RunnerName.MatchString(j.RunnerName) {
+				running++
+			}
 			if err := a.planRerun(ctx, name, j); err != nil {
 				failed = errors.Join(failed, err)
 			}
@@ -102,7 +108,7 @@ func (a *app) pullRoute(ctx context.Context, name string, r route, known map[int
 			Expires:     now.Add(retention).Unix(),
 		})
 		if err != nil {
-			return queued, errors.Join(failed, err)
+			return queued, running, errors.Join(failed, err)
 		}
 		if created {
 			added++
@@ -111,7 +117,7 @@ func (a *app) pullRoute(ctx context.Context, name string, r route, known map[int
 	if added > 0 {
 		log.Printf("queued %d jobs of route %s", added, name)
 	}
-	return queued, failed
+	return queued, running, failed
 }
 
 // listJobs returns the jobs of the active runs in the repositories the route
