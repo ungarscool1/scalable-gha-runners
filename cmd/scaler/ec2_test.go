@@ -26,7 +26,8 @@ type queueStore struct {
 	jobStore
 	pending   []job
 	created   []job
-	finished  []string
+	dropped   []string
+	finished  int
 	reclaimed string
 }
 
@@ -45,8 +46,13 @@ func (s *queueStore) waiting(context.Context) (map[int64]bool, error) {
 	return known, nil
 }
 
-func (s *queueStore) finish(_ context.Context, id, _ string) error {
-	s.finished = append(s.finished, id)
+func (s *queueStore) drop(_ context.Context, id string) error {
+	s.dropped = append(s.dropped, id)
+	return nil
+}
+
+func (s *queueStore) finishRerun(context.Context, string) error {
+	s.finished++
 	return nil
 }
 
@@ -149,12 +155,13 @@ func (a *app) testJob(t *testing.T, id int64, label string) job {
 	if !ok {
 		t.Fatalf("no profile serves %s", label)
 	}
-	return job{ID: label, JobID: id, Route: "lcp", Repository: "lcp/app", RepoID: 1, Profile: p, Pending: pendingLaunch}
+	return job{ID: label, JobID: id, Route: "lcp", Repository: "lcp/app", RepoID: 1, Profile: p.Name, Pending: pendingLaunch}
 }
 
 func TestEC2WorkerRunsTheImageOfTheLabel(t *testing.T) {
-	a, store, group, github := ec2TestApp(t, map[int64]string{1: "completed", 2: "queued"})
-	store.pending = []job{a.testJob(t, 1, "lcp-ubuntu-latest"), a.testJob(t, 2, "lcp-ubuntu-24.04")}
+	a, store, group, github := ec2TestApp(t, map[int64]string{1: "completed", 2: "queued", 3: "queued"})
+	removed := job{ID: "removed-label", JobID: 3, Route: "lcp", Profile: "removed-label"}
+	store.pending = []job{removed, a.testJob(t, 1, "lcp-ubuntu-latest"), a.testJob(t, 2, "lcp-ubuntu-24.04")}
 
 	got, err := a.handleEC2Worker(context.Background(), ec2Request{Action: ec2Drain, InstanceID: testInstance})
 	if err != nil {
@@ -167,8 +174,8 @@ func TestEC2WorkerRunsTheImageOfTheLabel(t *testing.T) {
 		t.Fatalf("runner registered with labels %v", github.labels)
 	}
 	// The served job stays pending until GitHub reports that it started.
-	if !slices.Equal(store.finished, []string{"lcp-ubuntu-latest"}) || len(group.terminated) != 0 {
-		t.Fatalf("finished %v, terminated %v", store.finished, group.terminated)
+	if !slices.Equal(store.dropped, []string{"removed-label", "lcp-ubuntu-latest"}) || len(group.terminated) != 0 {
+		t.Fatalf("dropped %v, terminated %v", store.dropped, group.terminated)
 	}
 }
 

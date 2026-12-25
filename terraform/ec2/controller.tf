@@ -11,7 +11,7 @@ locals {
     }
     worker = {
       group_action  = "autoscaling:TerminateInstanceInAutoScalingGroup"
-      table_actions = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+      table_actions = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
     }
   }
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -11,25 +12,30 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
+// GitHub cancels a job that waits for a day, and an interruption is remembered
+// for as long, so no item is useful after that.
+const retention = 24 * time.Hour
+
 type job struct {
-	ID          string  `dynamodbav:"id"`
-	Route       string  `dynamodbav:"route"`
-	RepoID      int64   `dynamodbav:"repository_id"`
-	Repository  string  `dynamodbav:"repository"`
-	Profile     profile `dynamodbav:"profile"`
-	Pending     string  `dynamodbav:"pending"`
-	NextAttempt int64   `dynamodbav:"next_attempt"`
-	RerunBy     int64   `dynamodbav:"rerun_by,omitempty"`
-	Expires     int64   `dynamodbav:"expires_at"`
-	JobID       int64   `dynamodbav:"job_id,omitempty"`
-	RunID       int64   `dynamodbav:"run_id,omitempty"`
-	Attempt     int64   `dynamodbav:"attempt,omitempty"`
+	ID          string `dynamodbav:"id"`
+	Route       string `dynamodbav:"route"`
+	RepoID      int64  `dynamodbav:"repository_id"`
+	Repository  string `dynamodbav:"repository"`
+	Profile     string `dynamodbav:"profile,omitempty"`
+	Pending     string `dynamodbav:"pending"`
+	NextAttempt int64  `dynamodbav:"next_attempt"`
+	RerunBy     int64  `dynamodbav:"rerun_by,omitempty"`
+	Expires     int64  `dynamodbav:"expires_at"`
+	JobID       int64  `dynamodbav:"job_id"`
+	RunID       int64  `dynamodbav:"run_id,omitempty"`
+	Attempt     int64  `dynamodbav:"attempt,omitempty"`
 }
 
 type jobStore interface {
 	create(context.Context, job) (bool, error)
 	lease(context.Context, job, int64) (bool, error)
-	finish(context.Context, string, string) error
+	drop(context.Context, string) error
+	finishRerun(context.Context, string) error
 	due(context.Context, string, int64) ([]job, error)
 	waiting(context.Context) (map[int64]bool, error)
 	recordInterruption(context.Context, string, int64) error
@@ -69,13 +75,21 @@ func (s dynamoStore) lease(ctx context.Context, j job, now int64) (bool, error) 
 	return conditional(err)
 }
 
-func (s dynamoStore) finish(ctx context.Context, id, phase string) error {
+// drop deletes the request of a job that no longer needs a runner.
+func (s dynamoStore) drop(ctx context.Context, id string) error {
+	_, err := s.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &s.table, Key: jobKey(id)})
+	return err
+}
+
+// finishRerun keeps the item until it expires: while the workflow run is
+// active, the pull still sees the lost job and would plan the re-run again.
+func (s dynamoStore) finishRerun(ctx context.Context, id string) error {
 	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                 &s.table,
 		Key:                       jobKey(id),
 		ConditionExpression:       aws.String("pending = :phase"),
 		UpdateExpression:          aws.String("REMOVE pending, next_attempt"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":phase": stringValue(phase)},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":phase": stringValue(pendingRerun)},
 	})
 	_, err = conditional(err)
 	return err
@@ -145,13 +159,13 @@ func (s dynamoStore) waiting(ctx context.Context) (map[int64]bool, error) {
 	return ids, nil
 }
 
-// recordInterruption remembers for a day that AWS reclaims a Spot instance.
+// recordInterruption remembers that AWS reclaims a Spot instance.
 func (s dynamoStore) recordInterruption(ctx context.Context, instanceID string, now int64) error {
 	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                 &s.table,
 		Key:                       jobKey(interruptionKey(instanceID)),
 		UpdateExpression:          aws.String("SET expires_at = :expires"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":expires": number(now + 24*3600)},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":expires": number(now + int64(retention/time.Second))},
 	})
 	return err
 }

@@ -37,7 +37,7 @@ func (a *app) planRerun(ctx context.Context, name string, j githubJob) error {
 	}
 	now := time.Now()
 	created, err := a.jobs.create(ctx, job{
-		ID:          digest(fmt.Sprintf("%s/%d/%d/rerun", name, j.RepoID, j.ID)),
+		ID:          fmt.Sprintf("rerun#%s/%d", name, j.ID),
 		Route:       name,
 		RepoID:      j.RepoID,
 		Repository:  j.Repository,
@@ -47,7 +47,7 @@ func (a *app) planRerun(ctx context.Context, name string, j githubJob) error {
 		Pending:     pendingRerun,
 		NextAttempt: now.Unix(),
 		RerunBy:     now.Add(rerunWindow).Unix(),
-		Expires:     now.Add(7 * 24 * time.Hour).Unix(),
+		Expires:     now.Add(retention).Unix(),
 	})
 	if created {
 		log.Printf("job %d of %s is on the reclaimed instance %s", j.ID, j.Repository, runner[1])
@@ -83,7 +83,7 @@ func (a *app) rerun(ctx context.Context, j job) error {
 	}
 	done := func(reason string) error {
 		log.Printf("job %d of %s: %s", j.JobID, j.Repository, reason)
-		return a.jobs.finish(ctx, j.ID, pendingRerun)
+		return a.jobs.finishRerun(ctx, j.ID)
 	}
 	r, ok := a.Routes[j.Route]
 	if !ok || now >= j.RerunBy {
