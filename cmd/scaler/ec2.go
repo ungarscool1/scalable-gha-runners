@@ -17,8 +17,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
 )
 
-// The controller wakes an Auto Scaling group, and its instance asks a second
-// Lambda for jobs until the queue stays empty.
+// The controller grows an Auto Scaling group with the queue, and its instances
+// ask a second Lambda for jobs until the queue stays empty.
 //
 // A launch request stays pending until GitHub no longer reports its job as
 // queued. A runner takes any matching job of its repository, so this is the
@@ -67,19 +67,42 @@ type ec2Response struct {
 	Draining  bool   `json:"draining,omitempty"`
 }
 
+// startTime is how long a job is kept for the instance that received it. It
+// covers the pull of the image. A runner that did not start by then is replaced.
+const startTime = 3 * time.Minute
+
 var ec2ID = regexp.MustCompile(`^i-[0-9a-f]{17}$`)
 
-// wakeEC2 starts the instance if it is not running. The pull calls it every
-// minute while jobs are queued, which recovers a failed wake-up.
-func (a *app) wakeEC2(ctx context.Context) error {
-	_, err := a.ec2.client.SetDesiredCapacity(ctx, &autoscaling.SetDesiredCapacityInput{
-		AutoScalingGroupName: &a.ec2.group,
-		DesiredCapacity:      aws.Int32(1),
+// grow starts instances until there is one per job, up to the maximum size of
+// the group. The pull calls it every minute while jobs are queued, which
+// recovers a failed start.
+//
+// It never lowers the capacity: Auto Scaling would choose the instance to stop,
+// maybe one that runs a job. Instances leave by themselves when they are idle.
+func (p ec2Pool) grow(ctx context.Context, jobs int) error {
+	out, err := p.client.DescribeAutoScalingGroups(ctx, &autoscaling.DescribeAutoScalingGroupsInput{
+		AutoScalingGroupNames: []string{p.group},
+	})
+	if err != nil {
+		return err
+	}
+	if len(out.AutoScalingGroups) != 1 {
+		return fmt.Errorf("group %s not found", p.group)
+	}
+	group := out.AutoScalingGroups[0]
+	current, target := int(aws.ToInt32(group.DesiredCapacity)), min(jobs, int(aws.ToInt32(group.MaxSize)))
+	if target <= current {
+		return nil
+	}
+	log.Printf("%d jobs need an instance: growing from %d to %d", jobs, current, target)
+	_, err = p.client.SetDesiredCapacity(ctx, &autoscaling.SetDesiredCapacityInput{
+		AutoScalingGroupName: &p.group,
+		DesiredCapacity:      aws.Int32(int32(target)),
 	})
 	return err
 }
 
-// handleEC2Worker serves the instance. Only its instance profile may invoke
+// handleEC2Worker serves the instances. Only their instance profile may invoke
 // this function.
 func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Response, error) {
 	now := time.Now().Unix()
@@ -132,7 +155,7 @@ func (p ec2Pool) checkInService(ctx context.Context, id string) error {
 	return err
 }
 
-// inService returns the IDs of the instances in service, at most one.
+// inService returns the IDs of the instances in service.
 func (p ec2Pool) inService(ctx context.Context) ([]string, error) {
 	out, err := p.client.DescribeAutoScalingGroups(ctx, &autoscaling.DescribeAutoScalingGroupsInput{
 		AutoScalingGroupNames: []string{p.group},
@@ -214,6 +237,10 @@ func (a *app) launch(ctx context.Context, instanceID string, j job) (ec2Response
 	if err := a.recordCall(ctx, instanceID, time.Now().Unix(), true); err != nil {
 		return ec2Response{}, err
 	}
+	// Until the runner starts, GitHub still reports the job as queued.
+	if err := a.jobs.reserve(ctx, j.ID, time.Now().Add(startTime).Unix()); err != nil {
+		return ec2Response{}, err
+	}
 	log.Printf("%s runs %s for %s", instanceID, j.Profile, j.Repository)
 	return ec2Response{Image: p.Image, JITConfig: jit, RequestID: j.ID}, nil
 }
@@ -243,7 +270,7 @@ func (a *app) postponeLaunch(ctx context.Context, j job) error {
 	j.Failures++
 	delay := launchBackoff(j.Failures)
 	log.Printf("failed launch %d of request %s, next try in %s", j.Failures, j.ID, delay)
-	j.NextAttempt = time.Now().Add(delay).Unix()
+	j.RetryAt = time.Now().Add(delay).Unix()
 	return a.jobs.postpone(ctx, j)
 }
 
@@ -252,11 +279,10 @@ func launchBackoff(failures int64) time.Duration {
 	return min(time.Minute<<min(failures-1, 6), time.Hour)
 }
 
-// backingOff reports whether the request waits after a failed launch. A lease
-// also moves the next attempt, but never further than its own duration.
-func (j job) backingOff(now time.Time) bool {
-	return j.Failures > 0 && j.NextAttempt > now.Unix()+leaseSeconds
-}
+// backingOff reports whether the request waits after a failed launch. The next
+// attempt does not tell, because it is also delayed while an instance starts the
+// runner of the request. That job still needs its instance.
+func (j job) backingOff(now time.Time) bool { return j.RetryAt > now.Unix() }
 
 func randomSuffix() string {
 	bytes := make([]byte, 6)

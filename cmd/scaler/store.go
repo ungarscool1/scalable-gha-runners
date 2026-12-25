@@ -29,6 +29,7 @@ type job struct {
 	NextAttempt int64  `dynamodbav:"next_attempt"`
 	RerunBy     int64  `dynamodbav:"rerun_by,omitempty"`
 	Failures    int64  `dynamodbav:"failures,omitempty"` // launches that failed
+	RetryAt     int64  `dynamodbav:"retry_at,omitempty"` // end of the wait after the last one
 	Expires     int64  `dynamodbav:"expires_at"`
 	JobID       int64  `dynamodbav:"job_id"`
 	RunID       int64  `dynamodbav:"run_id,omitempty"`
@@ -38,6 +39,7 @@ type job struct {
 type jobStore interface {
 	create(context.Context, job) (bool, error)
 	lease(context.Context, job, int64) (bool, error)
+	reserve(context.Context, string, int64) error
 	drop(context.Context, string) error
 	finishRerun(context.Context, string) error
 	due(context.Context, string, int64) ([]job, error)
@@ -82,6 +84,19 @@ func (s dynamoStore) lease(ctx context.Context, j job, now int64) (bool, error) 
 		},
 	})
 	return conditional(err)
+}
+
+// reserve keeps a leased request from other instances until the given time.
+func (s dynamoStore) reserve(ctx context.Context, id string, until int64) error {
+	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 &s.table,
+		Key:                       jobKey(id),
+		ConditionExpression:       aws.String("pending = :phase"),
+		UpdateExpression:          aws.String("SET next_attempt = :until"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":phase": stringValue(pendingLaunch), ":until": number(until)},
+	})
+	_, err = conditional(err)
+	return err
 }
 
 // drop deletes the request of a job that no longer needs a runner.
@@ -143,7 +158,7 @@ func conditional(err error) (bool, error) {
 	return err == nil, err
 }
 
-// waiting returns the requests of all jobs that wait for the instance, by
+// waiting returns the requests of all jobs that wait for an instance, by
 // GitHub job ID.
 func (s dynamoStore) waiting(ctx context.Context) (map[int64]job, error) {
 	requests := map[int64]job{}
@@ -183,18 +198,18 @@ func (s dynamoStore) find(ctx context.Context, id string) (job, bool, error) {
 	return j, err == nil, err
 }
 
-// postpone saves the failures and the next attempt of a request. The condition
+// postpone saves the failures of a request and delays it. The condition
 // keeps it from creating again a request that was dropped in the meantime.
 func (s dynamoStore) postpone(ctx context.Context, j job) error {
 	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:           &s.table,
 		Key:                 jobKey(j.ID),
 		ConditionExpression: aws.String("pending = :phase"),
-		UpdateExpression:    aws.String("SET failures = :failures, next_attempt = :next"),
+		UpdateExpression:    aws.String("SET failures = :failures, retry_at = :retry, next_attempt = :retry"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":phase":    stringValue(pendingLaunch),
 			":failures": number(j.Failures),
-			":next":     number(j.NextAttempt),
+			":retry":    number(j.RetryAt),
 		},
 	})
 	_, err = conditional(err)

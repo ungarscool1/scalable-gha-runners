@@ -2,8 +2,8 @@ locals {
   group_name = "${var.name}-runners"
   group_arn  = "arn:${data.aws_partition.current.partition}:autoscaling:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.group_name}"
 
-  # The scaler reads the queued jobs from GitHub, wakes the group and replaces a
-  # silent instance. The worker answers the instance, which reaches it with its
+  # The scaler reads the queued jobs from GitHub, grows the group and replaces
+  # silent instances. The worker answers the instances, which reach it with their
   # IAM role only.
   controllers = {
     scaler = {

@@ -54,6 +54,7 @@ func (s *queueStore) find(_ context.Context, id string) (job, bool, error) {
 func (s *queueStore) postpone(_ context.Context, changed job) error {
 	for i, j := range s.pending {
 		if j.ID == changed.ID {
+			changed.NextAttempt = changed.RetryAt
 			s.pending[i] = changed
 		}
 	}
@@ -135,21 +136,27 @@ func queueOneJob(github *githubStub) {
 	github.replies[runJobs] = `{"jobs":[{"id":1,"run_id":7,"run_attempt":1,"status":"queued","labels":["lcp-ubuntu-latest"]}]}`
 }
 
-func TestPullFollowsTheCheckOfTheInstance(t *testing.T) {
+func TestPullFollowsTheCheckOfTheInstances(t *testing.T) {
 	a, store, group, github := ec2TestApp(t, nil)
 	queueOneJob(github)
 	group.failure = errors.New("AWS is unavailable")
 	scheduled(t, a)
-	if len(store.created) != 1 || group.woken != 1 {
-		t.Fatalf("a failed check stopped the pull: queued %v, woken %d times", store.created, group.woken)
+	if len(store.created) != 1 {
+		t.Fatalf("a failed check stopped the pull: queued %v", store.created)
 	}
 
-	// The same event terminates the silent instance and starts the next one.
-	group.failure = nil
+	// The same event terminates the silent instance and starts the next one. The
+	// other instance runs a long job.
+	const busy = "i-0fedcba9876543210"
+	github.replies[runJobs] = `{"jobs":[
+		{"id":1,"run_id":7,"run_attempt":1,"status":"queued","labels":["lcp-ubuntu-latest"]},
+		{"id":2,"run_id":7,"run_attempt":1,"status":"in_progress","runner_name":"ec2-` + busy + `-0123456789ab"}]}`
+	group.failure, group.others, group.desired = nil, []string{busy}, 2
 	store.save(testInstance, instance{FirstSeen: ago(startupLimit)})
+	store.save(busy, instance{FirstSeen: ago(time.Hour), LastCall: ago(time.Hour), Busy: true})
 	scheduled(t, a)
-	if len(group.terminated) != 1 || group.woken != 2 {
-		t.Fatalf("terminated %v, woken %d times", group.terminated, group.woken)
+	if !slices.Equal(group.terminated, []string{testInstance}) || !slices.Equal(group.resized, []int32{2}) {
+		t.Fatalf("terminated %v, resized to %v", group.terminated, group.resized)
 	}
 }
 
@@ -175,22 +182,30 @@ func TestFailedLaunchBacksOff(t *testing.T) {
 
 	// Nothing else can run, so the group stays asleep and the instance drains.
 	scheduled(t, a)
-	if group.woken != 0 || len(store.created) != 0 {
-		t.Fatalf("woken %d times for a request that backs off", group.woken)
+	if len(group.resized) != 0 || len(store.created) != 0 {
+		t.Fatalf("resized to %v for a request that backs off", group.resized)
 	}
 	got, err := a.handleEC2Worker(ctx, ec2Request{Action: ec2Drain, InstanceID: testInstance})
 	if err != nil || !got.Draining {
 		t.Fatalf("a request that backs off kept the instance: %+v err=%v", got, err)
 	}
 
-	// A lease is not a backoff, even after earlier failures.
-	store.pending[0].NextAttempt = time.Now().Unix() + leaseSeconds
-	scheduled(t, a)
-	store.pending[0].NextAttempt = ago(0)
-	scheduled(t, a)
-	if group.woken != 2 {
-		t.Fatalf("woken %d times after the backoff, want 2", group.woken)
+	// Once the wait is over, the job needs an instance again, also while its
+	// request is reserved for the one that starts its runner.
+	store.pending[0].RetryAt, store.pending[0].NextAttempt = ago(0), ago(0)
+	needsInstance := func() {
+		t.Helper()
+		group.desired = 0
+		scheduled(t, a)
+		if group.desired != 1 {
+			t.Fatalf("no instance for %+v", store.pending[0])
+		}
 	}
+	needsInstance()
+	if got, err := a.handleEC2Worker(ctx, ec2Request{Action: ec2Next, InstanceID: testInstance}); err != nil || got.RequestID != request.ID {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	needsInstance()
 
 	// A late report about a dropped request, or one without ID, changes nothing.
 	store.pending = nil

@@ -98,8 +98,8 @@ func (a *app) handle(ctx context.Context, event events.CloudWatchEvent) error {
 	switch event.DetailType {
 	case "Scheduled Event":
 		// No error is returned: the next minute is the retry.
-		if err := a.replaceSilentInstance(ctx); err != nil {
-			log.Printf("check of the instance: %v", err)
+		if err := a.replaceSilentInstances(ctx); err != nil {
+			log.Printf("check of the instances: %v", err)
 		}
 		if err := a.pull(ctx); err != nil {
 			log.Printf("pull: %v", err)

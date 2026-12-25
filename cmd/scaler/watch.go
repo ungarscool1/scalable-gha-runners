@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// The Auto Scaling group only sees that its instance runs, not that it serves
+// The Auto Scaling group only sees that its instances run, not that they serve
 // jobs. The scaler therefore replaces an instance that stays silent, for
 // example because cloud-init or its Docker daemon failed.
 const (
@@ -42,11 +42,11 @@ func (i instance) silence(now time.Time) string {
 	return ""
 }
 
-// replaceSilentInstance terminates an instance that does not serve jobs. The
-// pull that follows wakes the group again if jobs wait. A new instance has the
-// whole startup limit to call, so a setup that always fails starts at most one
-// instance per startup limit.
-func (a *app) replaceSilentInstance(ctx context.Context) error {
+// replaceSilentInstances terminates the instances that do not serve jobs. The
+// pull that follows grows the group again if jobs wait. A new instance has the
+// whole startup limit to call, so a setup that always fails starts at most
+// max_instances instances per startup limit.
+func (a *app) replaceSilentInstances(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, watchTimeout)
 	defer cancel()
 	ids, err := a.ec2.inService(ctx)

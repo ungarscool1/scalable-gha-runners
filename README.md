@@ -20,21 +20,21 @@ flowchart LR
     EC2 -->|one container per job| Image["Label's image"]
 ```
 
-1. Every minute, EventBridge invokes the scaler Lambda. It reads the queued jobs from GitHub, records them in DynamoDB and sets the Auto Scaling group to 1. The table only keeps waiting jobs: a request is deleted once its job has been picked up.
+1. Every minute, EventBridge invokes the scaler Lambda. It reads the queued jobs from GitHub, records them in DynamoDB and grows the Auto Scaling group: one instance per queued or running job, up to `max_instances`. The table only keeps waiting jobs: a request is deleted once its job has been picked up.
 2. The instance asks the worker Lambda for a job; only the instance's IAM role can invoke it. It receives the image and a GitHub JIT configuration.
 3. It starts a fresh container with its own Docker daemon. Containers, networks and files disappear with the job.
-4. After `idle_seconds` without a job (10 minutes by default), the instance is terminated. The only remaining costs are then the Lambdas, DynamoDB and the secrets.
+4. After `idle_seconds` without a job (10 minutes by default), an instance terminates itself. The group goes back to zero when no job is left. The only remaining costs are then the Lambdas, DynamoDB and the secrets.
 
-**Only one job runs at a time.** All labels share the same Auto Scaling group, which is limited to one instance: other jobs wait their turn. The images are ARM64 on EC2, so a workflow that depends on x64 binaries must be adapted.
+**Each instance runs one job at a time.** All labels share the same Auto Scaling group, limited to `max_instances` (1 by default): other jobs wait their turn. The images are ARM64 on EC2, so a workflow that depends on x64 binaries must be adapted.
 
 There is no webhook and no public URL. A job therefore waits up to one minute before it is seen, including when it depends on a job that has just finished. A failed read is made up for the next minute.
 
-Each read makes two GitHub calls per repository, plus one per active run, and one more for each extra page of a long list. It covers at most 40 repositories and 60 active runs per route. Beyond that, successive reads take turns, so a job may wait a few more minutes before it is seen. A repository that returns an error does not stop the others, but a read ends early when GitHub's rate limit is reached. When GitHub is slow, a read serves the jobs it found in time, and the next one starts with another repository. The rate limit is at least 5,000 calls per hour per installation.
+Each read makes two GitHub calls per repository, plus one per active run, and one more for each extra page of a long list. It covers at most 40 repositories and 60 active runs per route. Beyond that, successive reads take turns, so a job may wait a few more minutes before it is seen, and the group may grow more slowly because each read only counts the jobs it sees. A repository that returns an error does not stop the others, but a read ends early when GitHub's rate limit is reached. When GitHub is slow, a read serves the jobs it found in time, and the next one starts with another repository. The rate limit is at least 5,000 calls per hour per installation.
 
 ### Failures
 
-- **The instance does not serve jobs**, for example because its setup failed. The scaler terminates it if it has not asked for a job 15 minutes after it was first seen, or if it was idle and has been silent for 10 minutes. If jobs wait, a new instance starts. An instance that was given a job is never terminated this way, because it makes no calls until the job ends.
-- **The runner of a job cannot start**, for example because its image cannot be pulled or the GitHub App lost a permission. The job is tried again after 1, 2, 4 minutes and so on, up to one hour, until GitHub cancels it after a day. In the meantime, other jobs are served, and the instance shuts down if there are none.
+- **An instance does not serve jobs**, for example because its setup failed. The scaler terminates it if it has not asked for a job 15 minutes after it was first seen, or if it was idle and has been silent for 10 minutes. If jobs wait, a new instance starts. An instance that was given a job is never terminated this way, because it makes no calls until the job ends.
+- **The runner of a job cannot start**, for example because its image cannot be pulled or the GitHub App lost a permission. The job is tried again after 1, 2, 4 minutes and so on, up to one hour, until GitHub cancels it after a day. In the meantime, other jobs are served, and idle instances shut down if there are none.
 
 ### Spot
 
