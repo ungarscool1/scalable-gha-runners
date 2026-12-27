@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -34,7 +35,8 @@ type autoScalingClient interface {
 
 const (
 	ec2Next  = "next"  // ask for a job
-	ec2Drain = "drain" // ask for a job, or terminate the instance if there is none
+	ec2Spare = "spare" // same, or terminate the instance if another one remains
+	ec2Drain = "drain" // same, or terminate the instance
 )
 
 type ec2Request struct {
@@ -87,10 +89,11 @@ func (p ec2Pool) grow(ctx context.Context, jobs int) error {
 // handleEC2Worker serves the instances. Only their instance profile may invoke
 // this function.
 func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Response, error) {
-	if !ec2ID.MatchString(request.InstanceID) || (request.Action != ec2Next && request.Action != ec2Drain) {
+	if !ec2ID.MatchString(request.InstanceID) || !slices.Contains([]string{ec2Next, ec2Spare, ec2Drain}, request.Action) {
 		return ec2Response{}, fmt.Errorf("invalid EC2 runner request")
 	}
-	if err := a.ec2.checkInService(ctx, request.InstanceID); err != nil {
+	surplus, err := a.ec2.checkInService(ctx, request.InstanceID)
+	if err != nil {
 		return ec2Response{}, err
 	}
 	reclaimed, err := a.jobs.interrupted(ctx, request.InstanceID)
@@ -122,7 +125,8 @@ func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Respo
 		log.Printf("%s runs %s for %s", request.InstanceID, j.Profile, j.Repository)
 		return ec2Response{Image: p.Image, JITConfig: jit}, nil
 	}
-	if request.Action == ec2Next && !reclaimed {
+	stays := request.Action == ec2Next || request.Action == ec2Spare && !surplus
+	if stays && !reclaimed {
 		return ec2Response{}, nil
 	}
 	// Terminating the caller by ID keeps a late retry from stopping a newer
@@ -134,21 +138,31 @@ func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Respo
 	return ec2Response{Draining: err == nil}, err
 }
 
-func (p ec2Pool) checkInService(ctx context.Context, id string) error {
+// checkInService fails when the group does not use the instance. An instance is
+// surplus when another one has a lower ID: idle instances that ask at the same
+// time agree on the one that stays.
+func (p ec2Pool) checkInService(ctx context.Context, id string) (surplus bool, err error) {
 	out, err := p.client.DescribeAutoScalingGroups(ctx, &autoscaling.DescribeAutoScalingGroupsInput{
 		AutoScalingGroupNames: []string{p.group},
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
+	found := false
 	for _, group := range out.AutoScalingGroups {
 		for _, instance := range group.Instances {
-			if aws.ToString(instance.InstanceId) == id && instance.LifecycleState == types.LifecycleStateInService {
-				return nil
+			if instance.LifecycleState != types.LifecycleStateInService {
+				continue
 			}
+			other := aws.ToString(instance.InstanceId)
+			found = found || other == id
+			surplus = surplus || other < id
 		}
 	}
-	return fmt.Errorf("%s is not in service in %s", id, p.group)
+	if !found {
+		return false, fmt.Errorf("%s is not in service in %s", id, p.group)
+	}
+	return surplus, nil
 }
 
 // nextEC2Job leases the first request whose job is still queued on GitHub and
