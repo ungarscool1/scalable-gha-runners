@@ -64,6 +64,7 @@ func (s *queueStore) finishRerun(context.Context, string) error {
 
 type scalingStub struct {
 	desired    int32
+	others     []types.Instance
 	resized    []int32
 	terminated []string
 }
@@ -71,7 +72,7 @@ type scalingStub struct {
 func (s *scalingStub) DescribeAutoScalingGroups(context.Context, *autoscaling.DescribeAutoScalingGroupsInput, ...func(*autoscaling.Options)) (*autoscaling.DescribeAutoScalingGroupsOutput, error) {
 	return &autoscaling.DescribeAutoScalingGroupsOutput{AutoScalingGroups: []types.AutoScalingGroup{{
 		DesiredCapacity: aws.Int32(s.desired), MaxSize: aws.Int32(3),
-		Instances: []types.Instance{{InstanceId: aws.String(testInstance), LifecycleState: types.LifecycleStateInService}},
+		Instances: append([]types.Instance{{InstanceId: aws.String(testInstance), LifecycleState: types.LifecycleStateInService}}, s.others...),
 	}}}, nil
 }
 
@@ -207,6 +208,35 @@ func TestEC2WorkerDrainsOnlyAnEmptyQueue(t *testing.T) {
 	}
 	if got, err := a.handleEC2Worker(ctx, drain); err != nil || !got.Draining || !slices.Equal(group.terminated, []string{testInstance}) {
 		t.Fatalf("empty queue did not drain: %+v err=%v", got, err)
+	}
+}
+
+func TestOneIdleInstanceStays(t *testing.T) {
+	const lower, higher = "i-00000000000000000", "i-fffffffffffffffff"
+	for _, test := range []struct {
+		name   string
+		other  string
+		state  types.LifecycleState
+		queued bool
+		leaves bool
+	}{
+		{"another instance stays", lower, types.LifecycleStateInService, false, true},
+		{"the other one leaves", higher, types.LifecycleStateInService, false, false},
+		{"the other one is stopping", lower, types.LifecycleStateTerminating, false, false},
+		{"a job is waiting", lower, types.LifecycleStateInService, true, false},
+	} {
+		a, store, group, _ := ec2TestApp(t, map[int64]string{1: "queued"})
+		group.others = []types.Instance{{InstanceId: aws.String(test.other), LifecycleState: test.state}}
+		if test.queued {
+			store.pending = []job{a.testJob(t, 1, "lcp-ubuntu-latest")}
+		}
+		got, err := a.handleEC2Worker(context.Background(), ec2Request{Action: ec2Spare, InstanceID: testInstance})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Draining != test.leaves || (len(group.terminated) == 1) != test.leaves || (got.Image != "") != test.queued {
+			t.Errorf("%s: %+v, terminated %v", test.name, got, group.terminated)
+		}
 	}
 }
 

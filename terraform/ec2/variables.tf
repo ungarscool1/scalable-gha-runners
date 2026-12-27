@@ -92,7 +92,7 @@ variable "root_volume_gib" {
 variable "idle_seconds" {
   type        = number
   default     = 600
-  description = "Time without a job before the instance terminates."
+  description = "Time without a job before the last instance terminates. The others leave after two minutes."
 
   validation {
     condition     = var.idle_seconds >= 60 && floor(var.idle_seconds) == var.idle_seconds

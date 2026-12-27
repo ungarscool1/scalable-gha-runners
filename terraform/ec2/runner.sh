@@ -60,10 +60,14 @@ run_job() {
         "$image" < "$response"
 }
 
+# One idle instance waits for IDLE_SECONDS, the others leave after two minutes.
+# This leaves the controller time to see the jobs that follow a finished one.
 last_job=$SECONDS
 while true; do
+    idle=$((SECONDS - last_job))
     action=next
-    if ((SECONDS - last_job >= IDLE_SECONDS)); then action=drain; fi
+    if ((idle >= 120)); then action=spare; fi
+    if ((idle >= IDLE_SECONDS)); then action=drain; fi
     if ! request "$action"; then
         echo "The controller did not answer" >&2
         sleep 15
