@@ -36,7 +36,8 @@ type autoScalingClient interface {
 
 const (
 	ec2Next   = "next"   // ask for a job
-	ec2Drain  = "drain"  // ask for a job, or terminate the instance if there is none
+	ec2Spare  = "spare"  // same, or terminate the instance if another one remains
+	ec2Drain  = "drain"  // same, or terminate the instance
 	ec2Failed = "failed" // report that the runner of a request could not start
 )
 
@@ -48,7 +49,7 @@ type ec2Request struct {
 
 func (r ec2Request) valid() bool {
 	switch r.Action {
-	case ec2Next, ec2Drain:
+	case ec2Next, ec2Spare, ec2Drain:
 	case ec2Failed:
 		if r.RequestID == "" {
 			return false
@@ -109,7 +110,8 @@ func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Respo
 	if !request.valid() {
 		return ec2Response{}, fmt.Errorf("invalid EC2 runner request")
 	}
-	if err := a.ec2.checkInService(ctx, request.InstanceID); err != nil {
+	surplus, err := a.ec2.checkInService(ctx, request.InstanceID)
+	if err != nil {
 		return ec2Response{}, err
 	}
 	// The call is recorded before anything can fail: during a GitHub outage the
@@ -130,7 +132,8 @@ func (a *app) handleEC2Worker(ctx context.Context, request ec2Request) (ec2Respo
 			return response, err
 		}
 	}
-	if request.Action == ec2Next && !reclaimed {
+	stays := request.Action == ec2Next || request.Action == ec2Spare && !surplus
+	if stays && !reclaimed {
 		return ec2Response{}, nil
 	}
 	err = a.ec2.terminate(ctx, request.InstanceID)
@@ -147,12 +150,18 @@ func (p ec2Pool) terminate(ctx context.Context, id string) error {
 	return err
 }
 
-func (p ec2Pool) checkInService(ctx context.Context, id string) error {
+// checkInService fails when the group does not use the instance. An instance is
+// surplus when another one has a lower ID: idle instances that ask at the same
+// time agree on the one that stays.
+func (p ec2Pool) checkInService(ctx context.Context, id string) (surplus bool, err error) {
 	ids, err := p.inService(ctx)
-	if err == nil && !slices.Contains(ids, id) {
-		return fmt.Errorf("%s is not in service in %s", id, p.group)
+	if err != nil {
+		return false, err
 	}
-	return err
+	if !slices.Contains(ids, id) {
+		return false, fmt.Errorf("%s is not in service in %s", id, p.group)
+	}
+	return slices.Min(ids) < id, nil
 }
 
 // inService returns the IDs of the instances in service.

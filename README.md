@@ -23,7 +23,7 @@ flowchart LR
 1. Every minute, EventBridge invokes the scaler Lambda. It reads the queued jobs from GitHub, records them in DynamoDB and grows the Auto Scaling group: one instance per queued or running job, up to `max_instances`. The table only keeps waiting jobs: a request is deleted once its job has been picked up.
 2. The instance asks the worker Lambda for a job; only the instance's IAM role can invoke it. It receives the image and a GitHub JIT configuration.
 3. It starts a fresh container with its own Docker daemon. Containers, networks and files disappear with the job.
-4. After `idle_seconds` without a job (10 minutes by default), an instance terminates itself. The group goes back to zero when no job is left. The only remaining costs are then the Lambdas, DynamoDB and the secrets.
+4. After two minutes without a job, an instance terminates itself if another one remains. The last one waits for `idle_seconds` (10 minutes by default). The group goes back to zero when no job is left. The only remaining costs are then the Lambdas, DynamoDB and the secrets.
 
 **Each instance runs one job at a time.** All labels share the same Auto Scaling group, limited to `max_instances` (1 by default): other jobs wait their turn. The images are ARM64 on EC2, so a workflow that depends on x64 binaries must be adapted.
 

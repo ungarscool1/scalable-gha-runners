@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
 )
 
 func (s *queueStore) watch(_ context.Context, id string, now int64) (instance, error) {
@@ -151,7 +153,7 @@ func TestPullFollowsTheCheckOfTheInstances(t *testing.T) {
 	github.replies[runJobs] = `{"jobs":[
 		{"id":1,"run_id":7,"run_attempt":1,"status":"queued","labels":["lcp-ubuntu-latest"]},
 		{"id":2,"run_id":7,"run_attempt":1,"status":"in_progress","runner_name":"ec2-` + busy + `-0123456789ab"}]}`
-	group.failure, group.others, group.desired = nil, []string{busy}, 2
+	group.failure, group.others, group.desired = nil, []types.Instance{inService(busy)}, 2
 	store.save(testInstance, instance{FirstSeen: ago(startupLimit)})
 	store.save(busy, instance{FirstSeen: ago(time.Hour), LastCall: ago(time.Hour), Busy: true})
 	scheduled(t, a)
