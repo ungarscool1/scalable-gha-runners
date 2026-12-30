@@ -64,7 +64,10 @@ RUN deb_arch="$(dpkg --print-architecture)" \
     && rm -f kubectl kubectl.sha256 \
     && curl -fsSL https://packages.buildkite.com/helm-linux/helm-debian/gpgkey | gpg --dearmor -o /usr/share/keyrings/helm.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/helm.gpg] https://packages.buildkite.com/helm-linux/helm-debian/any/ any main" > /etc/apt/sources.list.d/helm-stable-debian.list \
-    && apt-get update && apt-get install -y --no-install-recommends helm \
+    && curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --dearmor -o /usr/share/keyrings/hashicorp.gpg \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/hashicorp.list \
+    && apt-get update && apt-get install -y --no-install-recommends helm terraform \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --global "corepack@${COREPACK_VERSION}" \
     && corepack enable pnpm yarn \
